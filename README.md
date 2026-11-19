@@ -1,4 +1,4 @@
-# gdocout
+# <img src="https://raw.githubusercontent.com/RazorII/gdocout/main/claude-plugin/.claude-plugin/icon.png" alt="gdocout icon" width="40" height="40" align="top"> gdocout
 
 Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files **without giving anything your Google password**. Give it one link, or a whole Google Drive saved offline, and it saves every file in a format you can open on any computer, offline, for good. Then it tells you which files it couldn't save, and why.
 
