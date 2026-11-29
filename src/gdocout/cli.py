@@ -100,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _utf8_output() -> None:
     """Write UTF-8 even where the system default is older (Windows sends piped output as cp1252),
-    so a file name in Thai or with an emoji can't crash a run whose output goes to Claude or a log."""
+    so a file name in a non-Latin script or with an emoji can't crash a run whose output goes to Claude or a log."""
     for stream in (sys.stdout, sys.stderr):
         enc = (getattr(stream, "encoding", None) or "").lower().replace("-", "")
         if enc != "utf8" and hasattr(stream, "reconfigure"):
