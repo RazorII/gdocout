@@ -37,13 +37,36 @@ jobs:
           GDOCOUT_NETWORK_TESTS: "1"
         run: python -m pytest -v tests/test_network.py
 
+  # The skill's install lines for each system, run as written against 0.1.2's published wheel (the lines'
+  # own release doesn't exist until they're released): shasum on macOS and Linux, certutil on Windows.
+  install-lines:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.5"
+      - name: The skill's uv line installs a checked wheel, and refuses a wrong one
+        run: uv run --no-project python tools/try_install_lines.py --as 0.1.2 f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d
+
   # One check that says every test job above passed: the one to read before a pull request is merged.
   ci-ok:
     if: always()
-    needs: [test]
+    needs: [test, install-lines]
     runs-on: ubuntu-latest
     steps:
       - name: Every test job passed
         run: |
-          echo "test jobs: ${{ needs.test.result }}"
-          [ "${{ needs.test.result }}" = success ]
+          echo "test jobs: ${{ needs.test.result }}; install lines: ${{ needs.install-lines.result }}"
+          [ "${{ needs.test.result }}" = success ] && [ "${{ needs.install-lines.result }}" = success ]

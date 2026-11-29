@@ -7,7 +7,7 @@ description: Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint
 
 gdocout downloads Google Docs, Sheets and Slides in Office formats through the same links Google's own Download menu uses. Files shared "anyone with the link" need **no sign-in at all**. Files that aren't shared that way can come through the **user's own web browser**, when it's signed in to Google with an account that can open them; gdocout never sees a password or a cookie. Whatever can't be fetched either way is reported, never guessed at. Every download is checked before it counts, because Google answers errors with a web page that can look like a success.
 
-This skill needs **gdocout 0.1.2 or newer**. gdocout has no dependencies beyond Python 3.9+.
+This skill needs **gdocout 0.1.3 or newer**. gdocout has no dependencies beyond Python 3.9+.
 
 ## 1. Find gdocout, or install it
 
@@ -16,17 +16,25 @@ uv and pipx put the command in `~/.local/bin`, which often isn't on the shell's 
 1. `gdocout --version`
 2. If that's not found: `~/.local/bin/gdocout --version` (on Windows, `%USERPROFILE%\.local\bin\gdocout.exe --version`), or `"$(uv tool dir --bin)/gdocout" --version` when uv is installed.
 
-Use whichever works for everything below. Install this release only if none of them works, or if the one that works reports a version older than 0.1.2 (the line below replaces it).
+Use whichever works for everything below. Install this release only if none of them works, or if the one that works reports a version older than 0.1.3 (the line below replaces it).
 
-Install this release's wheel from its GitHub release. The line downloads it, checks it against the SHA-256 written here, and installs it only when it matches; a download that doesn't match is deleted and nothing is installed. Prefer uv, then pipx, then pip, and run exactly one of these lines:
+Install this release's wheel from its GitHub release. The line downloads it, checks it against the SHA-256 written here, and installs it only when it matches; a download that doesn't match is deleted and nothing is installed. Prefer uv, then pipx, then pip, and run exactly one line. On macOS and Linux:
 
 ```
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.2-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.2/gdocout-0.1.2-py3-none-any.whl && echo "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d  $HOME/.local/bin/gdocout-0.1.2-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --force ~/.local/bin/gdocout-0.1.2-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.2-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.2-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.2-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.2/gdocout-0.1.2-py3-none-any.whl && echo "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d  $HOME/.local/bin/gdocout-0.1.2-py3-none-any.whl" | shasum -a 256 -c - && pipx install --force ~/.local/bin/gdocout-0.1.2-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.2-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.2-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.2-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.2/gdocout-0.1.2-py3-none-any.whl && echo "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d  $HOME/.local/bin/gdocout-0.1.2-py3-none-any.whl" | shasum -a 256 -c - && python3 -m pip install --user ~/.local/bin/gdocout-0.1.2-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.2-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.2-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
+mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && echo "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d  $HOME/.local/bin/gdocout-0.1.3-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
+mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && echo "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d  $HOME/.local/bin/gdocout-0.1.3-py3-none-any.whl" | shasum -a 256 -c - && pipx install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
+mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && echo "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d  $HOME/.local/bin/gdocout-0.1.3-py3-none-any.whl" | shasum -a 256 -c - && python3 -m pip install --user ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
 ```
 
-Tell the user in one line before you install: it downloads gdocout 0.1.2 from github.com/RazorII/gdocout and installs it into `~/.local`. If the check fails, say so and stop; never install a download that didn't match.
+On Windows (Claude Code's shell there is Git Bash, which has no `shasum`, so the check uses Windows' own `certutil`):
+
+```
+mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && [ "$(certutil -hashfile ~/.local/bin/gdocout-0.1.3-py3-none-any.whl SHA256 | sed -n 2p | tr -d ' \r')" = "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d" ] && uv tool install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
+mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && [ "$(certutil -hashfile ~/.local/bin/gdocout-0.1.3-py3-none-any.whl SHA256 | sed -n 2p | tr -d ' \r')" = "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d" ] && pipx install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
+mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && [ "$(certutil -hashfile ~/.local/bin/gdocout-0.1.3-py3-none-any.whl SHA256 | sed -n 2p | tr -d ' \r')" = "f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d" ] && python -m pip install --user ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
+```
+
+Tell the user in one line before you install: it downloads gdocout 0.1.3 from github.com/RazorII/gdocout and installs it into `~/.local`. If the check fails, say so and stop; never install a download that didn't match.
 
 ## 2. One link, or a few
 

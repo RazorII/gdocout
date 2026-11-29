@@ -54,19 +54,18 @@ def test_every_action_is_pinned_to_a_commit_with_its_tag():
 
 def test_no_run_script_holds_an_expression():
     scripts = run_scripts(SMOKE.read_text(encoding="utf-8"))
-    assert len(scripts) >= 4
+    assert len(scripts) >= 2
     for s in scripts:
         assert "${{" not in s, s
 
 
-def test_it_reads_the_pin_the_skill_writes_and_runs_everywhere():
+def test_it_runs_the_skills_own_lines_everywhere():
     text = SMOKE.read_text(encoding="utf-8")
     assert "os: [ubuntu-latest, macos-latest, windows-latest]" in text
-    pattern = re.search(r"re\.findall\(r'(.+?)' \+ re\.escape\(wheel\)\s*\+ r'(.+?)', skill\)", text, re.S)
-    assert pattern, "the workflow's pin pattern moved"
-    wheel = re.search(r"gdocout-\d+\.\d+\.\d+-py3-none-any\.whl", SKILL.read_text(encoding="utf-8")).group(0)
-    pins = set(re.findall(pattern.group(1) + re.escape(wheel) + pattern.group(2), SKILL.read_text(encoding="utf-8")))
-    assert len(pins) == 1, pins
+    assert "shell: bash" in text
+    assert "python tools/try_install_lines.py\n" in text, "install-smoke runs the skill's lines as written, no --as"
+    ci = (ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
+    assert "tools/try_install_lines.py --as " in ci and "needs: [test, install-lines]" in ci
 
 
 def test_run_scripts_sees_blocks():

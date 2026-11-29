@@ -26,10 +26,10 @@ Then it writes **`gdocout-report.html`** into the copy: one self-contained page 
 ## Install
 
 ```
-uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.2/gdocout-0.1.2-py3-none-any.whl
+uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl
 ```
 
-(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.2 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.2), which can't change once it's published; the [Claude plugin's README](claude-plugin/README.md) gives its SHA-256. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
+(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.3 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.3), which can't change once it's published; the [Claude plugin's README](claude-plugin/README.md) gives its SHA-256. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
 
 There's also a [Claude plugin](claude-plugin/README.md) that runs all of this for you.
 

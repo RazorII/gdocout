@@ -31,6 +31,9 @@ def test_skill_names_the_current_version():
 
 INSTALL = re.compile(r"\b(?:uv\s+tool\s+install|pipx\s+install|pip3?\s+install)\b")
 CHECK = re.compile(r'echo "[0-9a-f]{64}  \$HOME/\.local/bin/(gdocout-[0-9.]+-py3-none-any\.whl)" \| shasum -a 256 -c - && ')
+# Windows: Git Bash has no shasum (install-smoke, 2026-11-29), so the check is Windows' own certutil.
+WIN_CHECK = re.compile(r'\[ "\$\(certutil -hashfile ~/\.local/bin/(gdocout-[0-9.]+-py3-none-any\.whl) SHA256 \| sed -n 2p \| '
+                       r"tr -d ' \\r'\)\" = \"[0-9a-f]{64}\" \] && ")
 
 
 def test_skill_installs_its_own_release_wheel_checked_by_sha256():
@@ -40,10 +43,11 @@ def test_skill_installs_its_own_release_wheel_checked_by_sha256():
     skill = SKILL.read_text(encoding="utf-8")
     wheel = f"gdocout-{__version__}-py3-none-any.whl"
     lines = [ln for ln in skill.splitlines() if INSTALL.search(ln)]
-    assert len(lines) == 3, lines
+    assert len(lines) == 6, lines
+    assert sum(1 for ln in lines if CHECK.search(ln)) == 3 and sum(1 for ln in lines if WIN_CHECK.search(ln)) == 3
     for ln in lines:
         assert f"https://github.com/RazorII/gdocout/releases/download/v{__version__}/{wheel}" in ln, ln
-        m = CHECK.search(ln)
+        m = CHECK.search(ln) or WIN_CHECK.search(ln)
         assert m and m.group(1) == wheel, ln
         assert m.end() <= INSTALL.search(ln).start(), "the check must come before the install"
         assert f"~/.local/bin/{wheel} && rm" in ln, "it installs the checked local file"
