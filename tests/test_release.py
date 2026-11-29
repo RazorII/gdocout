@@ -59,7 +59,11 @@ def test_root_readme_installs_this_release_and_never_carries_the_hash():
     assert not re.search(r"gdocout@v\d", readme)
 
 
-def test_build_backend_is_pinned_exactly():
-    """One commit builds the same wheel byte for byte only with the backend pinned."""
+def test_build_backend_is_pinned_exactly_on_every_supported_python():
+    """One commit builds the same wheel byte for byte only with the backend pinned. hatchling 1.28 and later need
+    Python 3.10, so 3.9 (still supported) gets its own exact pin: CI's 3.9 jobs failed on 0.1.2's single pin."""
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert re.search(r'^requires = \["hatchling==\d+\.\d+\.\d+"\]$', pyproject, re.M)
+    block = re.search(r"^requires = \[(.*?)\]$", pyproject, re.M | re.S).group(1)
+    reqs = re.findall(r'"([^"]+)"', block)
+    assert reqs == ["hatchling==1.33.0; python_version >= '3.10'", "hatchling==1.27.0; python_version < '3.10'"], reqs
+    assert re.search(r'^requires-python = ">=3\.9"$', pyproject, re.M), "the 3.9 pin goes when 3.9 does"
