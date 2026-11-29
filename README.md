@@ -26,10 +26,10 @@ Then it writes **`gdocout-report.html`** into the copy: one self-contained page 
 ## Install
 
 ```
-uv tool install git+https://github.com/RazorII/gdocout@v0.1.1
+uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.2/gdocout-0.1.2-py3-none-any.whl
 ```
 
-(or `pipx install …`, or `python3 -m pip install --user …`). Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
+(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.2 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.2), which can't change once it's published; the [Claude plugin's README](claude-plugin/README.md) gives its SHA-256. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
 
 There's also a [Claude plugin](claude-plugin/README.md) that runs all of this for you.
 
@@ -114,6 +114,16 @@ Files are written under a temporary name and only renamed into place after they 
 | 429 / "unusual traffic" | – | slow down and try again |
 
 Older files shared by link before Google's 2021 security update carry a *resource key* in their shortcut file; gdocout sends it along, both in the link and in the header Google documents for it.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | finished: everything that could be saved was saved |
+| 1 | finished, but some files failed (`copy` retries them on the next run), or a `link` wasn't converted |
+| 2 | a problem with the request: paths, permissions, a destination in use for another folder, an unknown type or format |
+| 5 | Google kept refusing downloads from this connection, so the copy stopped with everything so far saved; run the same command later, an hour or more, to continue |
+| 130 | stopped by hand; the same command continues |
 
 ## Questions, bugs and changes
 

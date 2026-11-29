@@ -12,7 +12,7 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
 ## What the plugin runs and connects to
 
 - **The plugin is one skill**: instructions that tell Claude how to use the `gdocout` command. It has no hooks, no MCP servers and no background processes.
-- **It runs one command, `gdocout`**: Python, standard library only, MIT licensed, source at [github.com/RazorII/gdocout](https://github.com/RazorII/gdocout). If it isn't installed, Claude installs the release this plugin belongs to, pinned to its tag (`git+https://github.com/RazorII/gdocout@v0.1.1`), with uv, pipx or pip.
+- **It runs one command, `gdocout`**: Python, standard library only, MIT licensed, source at [github.com/RazorII/gdocout](https://github.com/RazorII/gdocout). If it isn't installed, Claude downloads the wheel of the release this plugin belongs to from that release on GitHub, checks it against the SHA-256 written into the skill, `0000000000000000000000000000000000000000000000000000000000000000`, and installs it with uv, pipx or pip. A wheel that doesn't match is deleted before anything is installed. The command, with uv: `mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.2-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.2/gdocout-0.1.2-py3-none-any.whl && echo "0000000000000000000000000000000000000000000000000000000000000000  $HOME/.local/bin/gdocout-0.1.2-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --force ~/.local/bin/gdocout-0.1.2-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.2-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.2-py3-none-any.whl; echo "gdocout wasn't installed"; false; }`. It goes into `~/.local`. Claude says so in one line before it does.
 - **It connects to these sites and no others:**
   - `docs.google.com`: Google's own download links for Docs, Sheets, Slides and Drawings, and, when Google refuses one, that file's view page once, to tell "download turned off" from "not shared".
   - `*.googleusercontent.com`: where Google serves those downloads from (it redirects there).
@@ -36,9 +36,41 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
 
 ## Install
 
+In a Claude Code chat:
+
+```
+/plugin marketplace add RazorII/claude-plugins
+/plugin install gdocout@razorii
+```
+
+Or in a terminal:
+
 ```
 claude plugin marketplace add RazorII/claude-plugins
 claude plugin install gdocout@razorii
 ```
+
+## Permissions
+
+Claude Code asks before each new command it runs. So that a copy doesn't stop on a permission request, allow the four commands the skill runs on its own, in both forms it uses, in your Claude Code permission settings (`permissions.allow` in `~/.claude/settings.json`). The second form is how Claude runs gdocout while `~/.local/bin` isn't on your shell's PATH, as it often isn't right after the first install:
+
+```json
+{
+  "permissions": {
+    "allow": [
+      "Bash(gdocout --version:*)",
+      "Bash(gdocout scan:*)",
+      "Bash(gdocout link:*)",
+      "Bash(gdocout copy:*)",
+      "Bash(~/.local/bin/gdocout --version:*)",
+      "Bash(~/.local/bin/gdocout scan:*)",
+      "Bash(~/.local/bin/gdocout link:*)",
+      "Bash(~/.local/bin/gdocout copy:*)"
+    ]
+  }
+}
+```
+
+`gdocout scan` only reads the folder you name. `gdocout link` and `gdocout copy` write only into the destination you name, which Claude asks you for every time. Every other command stays on ask: Claude Code shows its permission prompt before Claude installs gdocout or opens its window in your browser (`gdocout gui`).
 
 Source, issues and the full documentation: [github.com/RazorII/gdocout](https://github.com/RazorII/gdocout). MIT licensed.

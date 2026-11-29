@@ -29,8 +29,37 @@ def test_skill_names_the_current_version():
     assert named == {__version__}, named
 
 
-def test_skill_installs_its_own_release():
+INSTALL = re.compile(r"\b(?:uv\s+tool\s+install|pipx\s+install|pip3?\s+install)\b")
+CHECK = re.compile(r'echo "[0-9a-f]{64}  \$HOME/\.local/bin/(gdocout-[0-9.]+-py3-none-any\.whl)" \| shasum -a 256 -c - && ')
+
+
+def test_skill_installs_its_own_release_wheel_checked_by_sha256():
+    """The directory refuses an install step that pins a version without a checksum (2026-11-28). Every line of the
+    skill that installs gdocout downloads this release's wheel, checks it with shasum before installing it, and
+    installs that local file; tools/pin_wheel.py --check (release.sh) proves the hash is the built wheel's."""
     skill = SKILL.read_text(encoding="utf-8")
-    pins = set(re.findall(r"github\.com/RazorII/gdocout@v(\d+\.\d+\.\d+)", skill))
-    assert pins == {__version__}, pins
-    assert not re.search(r"github\.com/RazorII/gdocout(?!@v|/)", skill), "an install line is not pinned"
+    wheel = f"gdocout-{__version__}-py3-none-any.whl"
+    lines = [ln for ln in skill.splitlines() if INSTALL.search(ln)]
+    assert len(lines) == 3, lines
+    for ln in lines:
+        assert f"https://github.com/RazorII/gdocout/releases/download/v{__version__}/{wheel}" in ln, ln
+        m = CHECK.search(ln)
+        assert m and m.group(1) == wheel, ln
+        assert m.end() <= INSTALL.search(ln).start(), "the check must come before the install"
+        assert f"~/.local/bin/{wheel} && rm" in ln, "it installs the checked local file"
+    assert not re.search(r"git\+https://github\.com/RazorII/gdocout", skill), "a git install pins no checksum"
+    assert set(re.findall(r"gdocout-(\d+\.\d+\.\d+)-py3-none-any\.whl", skill)) == {__version__}
+
+
+def test_root_readme_installs_this_release_and_never_carries_the_hash():
+    """The root README goes into the wheel's metadata, so a hash there would change the wheel it names."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"releases/download/v{__version__}/gdocout-{__version__}-py3-none-any.whl" in readme
+    assert not re.search(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])", readme)
+    assert not re.search(r"gdocout@v\d", readme)
+
+
+def test_build_backend_is_pinned_exactly():
+    """One commit builds the same wheel byte for byte only with the backend pinned."""
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(r'^requires = \["hatchling==\d+\.\d+\.\d+"\]$', pyproject, re.M)
