@@ -2,9 +2,11 @@
 
 * install-smoke is started by hand only, with a read-only token, no stored secrets and a checkout that keeps no
   credentials.
-* provenance is started only by a published release, with a token that can read the repo and write attestations and
-  nothing else, no stored secrets and a checkout that keeps no credentials. It rebuilds the wheel with
-  tools/pin_wheel.py, as scripts/release.sh does, and attests it only after its SHA-256 matched the released wheel's.
+* provenance is started only by a published release, with no stored secrets and a checkout that keeps no
+  credentials. Its rebuild job runs on macOS, where the release wheel is built, with a token that can only read the
+  repo: it rebuilds the wheel with tools/pin_wheel.py, as scripts/release.sh does, prints its Python and zlib, and
+  checks the SHA-256 against the released wheel's. Only then does the attest job, on Linux, attest that digest; it
+  alone can write attestations, and it runs nothing but the attest action.
 * In both, every action is pinned to a 40-hex commit SHA, with its tag in a comment.
 * In both, no run script holds a ``${{ ... }}`` expression: the tag reaches the shell only through an environment
   variable.
@@ -78,24 +80,58 @@ def test_it_runs_the_skills_own_lines_everywhere():
     assert "tools/try_install_lines.py --as " in ci and "needs: [test, install-lines]" in ci
 
 
-def test_provenance_runs_on_a_published_release_with_only_three_permissions():
+def jobs(text: str) -> dict[str, str]:
+    """Each job's block under ``jobs:``, by name."""
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([\w-]+):\n", body, flags=re.M)
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def permissions(block: str) -> dict[str, str] | None:
+    """A job's own ``permissions:`` map; None when it sets none."""
+    m = re.search(r"^    permissions:\n((?:      [\w-]+: \w+\n)+)", block, re.M)
+    return dict(re.findall(r"^      ([\w-]+): (\w+)$", m.group(1), re.M)) if m else None
+
+
+def test_provenance_runs_on_a_published_release_and_only_the_attest_job_writes():
     text = PROVENANCE.read_text(encoding="utf-8")
     assert re.search(r"^on:\n  release:\n    types: \[published\]\n\n", text, re.M)
-    assert re.search(r"^permissions:\n  contents: read\n  id-token: write\n  attestations: write\n\n", text, re.M)
-    assert len(re.findall(r"^\s*permissions:", text, re.M)) == 1, "no job sets permissions of its own"
+    assert re.search(r"^permissions: \{\}\n", text, re.M), "the workflow grants nothing a job doesn't ask for"
+    found = jobs(text)
+    assert set(found) == {"rebuild", "attest"}
+    rebuild, attest = found["rebuild"], found["attest"]
+    # The release wheel is built on macOS, so the rebuild runs there; the image is pinned, not -latest.
+    assert re.search(r"^    runs-on: macos-15\n", rebuild, re.M)
+    assert permissions(rebuild) == {"contents": "read"}
+    assert re.search(r"^    runs-on: ubuntu-24.04\n", attest, re.M) and re.search(r"^    needs: rebuild\n", attest, re.M)
+    assert permissions(attest) == {"contents": "read", "id-token": "write", "attestations": "write"}
+    assert USES.findall(attest) and len(re.findall(r"^      - ", attest, re.M)) == 1, "the attest job runs one step"
     assert "pull_request_target" not in text and "secrets." not in text
-    assert "persist-credentials: false" in text
+    assert "persist-credentials: false" in rebuild
 
 
 def test_provenance_rebuilds_as_release_sh_does_and_attests_only_a_match():
-    text = PROVENANCE.read_text(encoding="utf-8")
+    found = jobs(PROVENANCE.read_text(encoding="utf-8"))
+    rebuild, attest = found["rebuild"], found["attest"]
     release = (ROOT / "scripts" / "release.sh").read_text(encoding="utf-8")
     assert re.search(r"tools/pin_wheel\.py (--check )?--out ", release), "release.sh builds the wheel with pin_wheel.py"
-    steps = ("python tools/pin_wheel.py --out ", "gh release download ", '[ "$rebuilt" = "$released" ]',
-             "uses: actions/attest-build-provenance@", "subject-path: ${{ steps.wheel.outputs.path }}")
-    at = [text.find(s) for s in steps]
+    steps = ("zlib.ZLIB_RUNTIME_VERSION", "python tools/pin_wheel.py --out ", "gh release download ",
+             '[ "$rebuilt" = "$released" ]', 'echo "digest=sha256:$rebuilt" >> "$GITHUB_OUTPUT"')
+    at = [rebuild.find(s) for s in steps]
     assert -1 not in at and at == sorted(at), dict(zip(steps, at))
-    assert text.count("uses: actions/attest-build-provenance@") == 1
+    assert "digest: ${{ steps.wheel.outputs.digest }}" in rebuild
+    uses = USES.findall(attest)
+    assert len(uses) == 1 and uses[0][0].startswith("actions/attest-build-provenance@")
+    assert "subject-digest: ${{ needs.rebuild.outputs.digest }}" in attest
+    assert "subject-name: ${{ needs.rebuild.outputs.name }}" in attest
+
+
+def test_jobs_and_permissions_read_a_workflow():
+    text = ("on: push\njobs:\n  a:\n    runs-on: x\n    permissions:\n      contents: read\n      id-token: write\n"
+            "    steps:\n      - run: y\n  b-c:\n    steps:\n      - run: z\n")
+    found = jobs(text)
+    assert list(found) == ["a", "b-c"]
+    assert permissions(found["a"]) == {"contents": "read", "id-token": "write"} and permissions(found["b-c"]) is None
 
 
 def test_run_scripts_sees_blocks():
