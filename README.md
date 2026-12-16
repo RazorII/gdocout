@@ -1,5 +1,7 @@
 # <img src="https://raw.githubusercontent.com/RazorII/gdocout/main/claude-plugin/.claude-plugin/icon.png" alt="gdocout icon" width="40" height="40" align="top"> gdocout
 
+[![release](https://img.shields.io/github/v/release/RazorII/gdocout?sort=semver)](https://github.com/RazorII/gdocout/releases/latest) [![license](https://img.shields.io/github/license/RazorII/gdocout)](LICENSE) [![test](https://github.com/RazorII/gdocout/actions/workflows/test.yml/badge.svg)](https://github.com/RazorII/gdocout/actions/workflows/test.yml) ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-black) [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-0A7CFF)](https://github.com/agentskills/agentskills)
+
 Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files **without giving anything your Google password**. Give it one link, or a whole Google Drive saved offline, and it saves every file in a format you can open on any computer, offline, for good. Then it tells you which files it couldn't save, and why.
 
 Files shared **"anyone with the link"** come straight from Google, many at a time. The rest can come **through your own web browser**, signed in to Google with the account that can open them (`--browser`): gdocout opens each one there, like you clicking Download, and moves the download into the copy. Anything neither route can fetch is reported, never guessed at.
