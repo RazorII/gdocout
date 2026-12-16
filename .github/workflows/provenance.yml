@@ -1,0 +1,66 @@
+name: provenance
+
+# Attests how a release's wheel was built. When a release is published, this rebuilds the wheel from the
+# release's tag exactly as scripts/release.sh builds it (tools/pin_wheel.py: `uv build --wheel` from a clean
+# `git archive` of the tagged commit, with the build backend pinned exactly in pyproject.toml), checks that its
+# SHA-256 equals the wheel attached to the release, and only then attests it with GitHub's build provenance
+# (SLSA), so `gh attestation verify <wheel> --repo RazorII/gdocout` checks a downloaded wheel. A rebuild that
+# differs from the released wheel fails the run, and nothing is attested.
+#
+# Safety: started only by a published release, and a release event runs the workflow as the tagged commit
+# has it. The token can read the repo and sign and store attestations, nothing else; no stored secrets; the
+# checkout keeps no credentials. The tag reaches the shell only through an environment variable, and only
+# after it matches vX.Y.Z. Action versions are pinned to commit SHAs (tests/test_workflows.py).
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+jobs:
+  attest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Check the tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $TAG"; exit 1; }
+          [ "$GITHUB_REF" = "refs/tags/$TAG" ] || { echo "::error::$GITHUB_REF isn't the release's tag $TAG"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.5"
+      - name: Rebuild the wheel from the tag, as scripts/release.sh does
+        # Any Python from 3.10 on builds with the same pinned hatchling, so the same wheel.
+        env:
+          UV_PYTHON: "3.13"
+        run: uv run --no-project python tools/pin_wheel.py --out "$RUNNER_TEMP/rebuilt"
+      - name: The rebuilt wheel is the one attached to the release
+        id: wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="gdocout-${TAG#v}-py3-none-any.whl"
+          [ -f "$RUNNER_TEMP/rebuilt/$name" ] || { echo "::error::the tag didn't build $name"; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/released"
+          rebuilt="$(sha256sum "$RUNNER_TEMP/rebuilt/$name" | cut -d ' ' -f 1)"
+          released="$(sha256sum "$RUNNER_TEMP/released/$name" | cut -d ' ' -f 1)"
+          echo "released: $released"
+          echo "rebuilt:  $rebuilt"
+          [ "$rebuilt" = "$released" ] || { echo "::error::the wheel rebuilt from $TAG isn't the one the release ships; nothing is attested"; exit 1; }
+          echo "path=$RUNNER_TEMP/rebuilt/$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.wheel.outputs.path }}
