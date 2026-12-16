@@ -3,7 +3,7 @@
 * No ``bin/``, no package-manager config, no hooks and no ``.mcp.json``: the plugin is one skill that installs
   the pinned command, nothing that runs on its own.
 * Only text and image files of the allowed types, each non-image under 256 KiB, at most 512 files.
-* SKILL.md's frontmatter is exactly ``name`` and ``description``, and no file names
+* SKILL.md's frontmatter is exactly ``name``, ``description`` and ``license`` MIT, and no file names
   ``${CLAUDE_*}`` (a plugin-runtime variable a directory plugin must not depend on).
 * The frontmatter grants no question tool: a run never asks, so it never lists one. tests/test_docs.py checks
   the skill's text.
@@ -34,7 +34,7 @@ ALLOWED_SUFFIXES = {".md", ".json", ".png", ".txt"}
 IMAGE_SUFFIXES = {".png"}
 MAX_TEXT_BYTES = 256 * 1024
 MAX_FILES = 512
-FRONTMATTER_KEYS = {"name", "description"}
+FRONTMATTER_KEYS = {"name", "description", "license"}
 PACKAGE_MANAGER_FILES = {
     ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "package.json", "package-lock.json", "yarn.lock",
     "pnpm-lock.yaml", "bun.lockb", "bun.lock", "uv.toml", "uv.lock", "pyproject.toml", "setup.py", "setup.cfg",
@@ -132,6 +132,8 @@ def skill_problems(skill: Path) -> list[str]:
     for k in ("name", "description"):
         if not fm.get(k, "").strip():
             problems.append(f"frontmatter has no {k}")
+    if "license" in fm and fm["license"].strip() != "MIT":
+        problems.append("frontmatter's license must be MIT")
     block = "\n".join(frontmatter_lines(text) or [])
     for tool in QUESTION_TOOLS:
         if re.search(rf"(?<![A-Za-z0-9_]){tool}(?![A-Za-z0-9_])", block):
@@ -261,7 +263,8 @@ def test_plugin_files_are_allowed_types_and_sizes():
 def test_skill_frontmatter():
     _need(SKILL, "SKILL.md")
     assert skill_problems(SKILL) == []
-    assert frontmatter(SKILL.read_text(encoding="utf-8"))["name"].strip() == "gdocout"
+    fm = frontmatter(SKILL.read_text(encoding="utf-8"))
+    assert fm["name"].strip() == "gdocout" and fm["license"].strip() == "MIT"
 
 
 def test_plugin_manifest():
@@ -341,8 +344,10 @@ def test_file_rules_catch_types_sizes_counts_and_variables(tmp_path: Path):
 
 def test_frontmatter_rules(tmp_path: Path):
     skill = tmp_path / "SKILL.md"
-    skill.write_text("---\nname: x\ndescription: y\nlicense: MIT\nhooks: []\n---\n", encoding="utf-8")
-    assert skill_problems(skill) == ["frontmatter key 'hooks' isn't allowed", "frontmatter key 'license' isn't allowed"]
+    skill.write_text("---\nname: x\ndescription: y\nlicense: MIT\nhooks: []\nmetadata: {}\n---\n", encoding="utf-8")
+    assert skill_problems(skill) == ["frontmatter key 'hooks' isn't allowed", "frontmatter key 'metadata' isn't allowed"]
+    skill.write_text("---\nname: x\ndescription: y\nlicense: Apache-2.0\n---\n", encoding="utf-8")
+    assert skill_problems(skill) == ["frontmatter's license must be MIT"]
     skill.write_text("no frontmatter\n", encoding="utf-8")
     assert skill_problems(skill) == ["SKILL.md has no frontmatter block"]
     skill.write_text("---\nname: x\n---\n", encoding="utf-8")
