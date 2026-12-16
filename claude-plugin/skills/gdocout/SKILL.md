@@ -1,6 +1,6 @@
 ---
 name: gdocout
-description: Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files without giving anything your Google password: files shared "anyone with the link" come straight from Google, the rest through the user's own signed-in web browser. Works on one link at a time, or on a whole Google Drive saved offline (a Google Drive for desktop folder, where Google files are small .gdoc/.gsheet/.gslides shortcut files), copying everything else as it is and writing a filterable HTML report of every file. Use whenever the user wants Google Docs/Sheets/Slides as Office or PDF files, wants an offline or "leaving Google" copy of a Drive folder, has .gdoc/.gsheet/.gslides files that won't open, or asks which Google files in a folder can't be downloaded.
+description: 'Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files without giving anything your Google password: files shared "anyone with the link" come straight from Google, the rest through the user''s own signed-in web browser. Works on one link at a time, or on a whole Google Drive saved offline (a Google Drive for desktop folder, where Google files are small .gdoc/.gsheet/.gslides shortcut files), copying everything else as it is and writing a filterable HTML report of every file. Use whenever the user wants Google Docs/Sheets/Slides as Office or PDF files, wants an offline or "leaving Google" copy of a Drive folder, has .gdoc/.gsheet/.gslides files that won''t open, or asks which Google files in a folder can''t be downloaded.'
 license: MIT
 ---
 
