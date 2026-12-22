@@ -11,6 +11,10 @@ What Google answers, measured 2026-10-24 on files shared "anyone with the link":
 
 So a 401 on its own can't tell "download turned off" from "private"; one extra
 request to the view page settles it. No cookies are kept or sent, ever.
+
+Every connection checks Google's certificate. python.org's Python for Mac comes
+without any certificates until its "Install Certificates" step has run; then
+Apple's own list is used instead. Checking is never turned off.
 """
 
 from __future__ import annotations
@@ -19,7 +23,9 @@ import html
 import os
 import re
 import socket
+import ssl
 import stat
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -37,6 +43,11 @@ from .pacing import OK, THROTTLE, TRANSIENT
 USER_AGENT = f"gdocout/{__version__} (+https://github.com/RazorII/gdocout)"
 PARTIAL = ".gdocout-partial"
 CHUNK = 1 << 16
+APPLE_CERTIFICATES = "/etc/ssl/cert.pem"  # every Mac has this list
+NO_CERTIFICATES = (
+    "This Python has no certificates, so it can't check that it's really talking to Google. If it came from python.org, "
+    "open its folder in Applications and double-click \"Install Certificates\"."
+)
 
 
 @dataclass
@@ -48,6 +59,7 @@ class Response:
     head: bytes = b""  # first bytes of the body
     filename: str = ""  # from Content-Disposition
     error: str = ""  # network failure, when there's no HTTP answer at all
+    final: bool = False  # that failure is a certificate problem: trying again can't help
 
 
 @dataclass
@@ -60,6 +72,28 @@ class Outcome:
     warnings: List[str] = field(default_factory=list)
     out_size: Optional[int] = None
     filename: str = ""
+
+
+def _holds_certificates(ctx: ssl.SSLContext) -> bool:
+    if ctx.cert_store_stats()["x509"]:
+        return True
+    # A folder of certificates (common on Linux) is read only when one is needed, so it doesn't count above.
+    folder = ssl.get_default_verify_paths().capath
+    try:
+        return bool(folder) and any(re.fullmatch(r"[0-9a-f]{8}\.\d+", name) for name in os.listdir(folder))
+    except OSError:
+        return False
+
+
+def _tls_context() -> ssl.SSLContext:
+    """Python's own checking context; on a Mac whose Python holds no certificate, with Apple's list loaded."""
+    ctx = ssl.create_default_context()
+    if sys.platform == "darwin" and not _holds_certificates(ctx):
+        try:
+            ctx.load_verify_locations(cafile=APPLE_CERTIFICATES)
+        except OSError:  # ssl.SSLError is one too
+            pass
+    return ctx
 
 
 class NoRedirectToSorry(urllib.request.HTTPRedirectHandler):
@@ -76,7 +110,8 @@ class Http:
         self.timeout = timeout
         self.rewrite = rewrite or (lambda u: u)
         # No HTTPCookieProcessor: nothing is remembered between requests.
-        self.opener = urllib.request.build_opener(NoRedirectToSorry())
+        self.tls = _tls_context()
+        self.opener = urllib.request.build_opener(NoRedirectToSorry(), urllib.request.HTTPSHandler(context=self.tls))
 
     def get(self, url: str, headers: Optional[Dict[str, str]] = None, save_to: Optional[Path] = None) -> Response:
         req = urllib.request.Request(self.rewrite(url), headers={"User-Agent": USER_AGENT, **(headers or {})})
@@ -93,7 +128,12 @@ class Http:
                 pass
             return r
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, HTTPException, OSError) as e:
-            r.error = str(getattr(e, "reason", e))[:200]
+            why = getattr(e, "reason", e)
+            r.error = str(why)[:200]
+            if isinstance(why, ssl.SSLCertVerificationError):
+                r.final = True
+                if not _holds_certificates(self.tls):
+                    r.error = NO_CERTIFICATES
             return r
         with resp:
             r.status = resp.status
@@ -184,7 +224,7 @@ def export(http: Http, entry: Entry, dest: Path) -> Outcome:
     try:
         r = http.get(url, headers, save_to=part)
         if r.error:
-            return Outcome(TRANSIENT, note=r.error)
+            return _network_failure(r)
         if throttled(r):
             return Outcome(THROTTLE, retry_after=r.retry_after)
         if r.status >= 500:
@@ -228,13 +268,17 @@ def export(http: Http, entry: Entry, dest: Path) -> Outcome:
                 pass
 
 
+def _network_failure(r: Response) -> Outcome:
+    return Outcome(OK, FAILED, note=r.error) if r.final else Outcome(TRANSIENT, note=r.error)
+
+
 def _why_refused(http: Http, kind: google.Kind, entry: Entry) -> Outcome:
     url = google.view_url(kind, entry.gid, entry.key)
     if not url:
         return Outcome(OK, NOT_SHARED, note="Google wants a sign-in for this file.")
     v = http.get(url, google.key_header(entry.gid, entry.key))
     if v.error:
-        return Outcome(TRANSIENT, note=v.error)
+        return _network_failure(v)
     if throttled(v):
         return Outcome(THROTTLE, retry_after=v.retry_after)
     if v.status == 200 and "accounts.google." not in v.final_url:
