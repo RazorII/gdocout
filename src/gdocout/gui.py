@@ -379,12 +379,19 @@ def make_handler(token: str, port_ref: List[int], job: Job, stop: threading.Even
             return self._send(404, b"not found", "text/plain")
 
         def do_POST(self):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            # Read before anything is answered: closing a connection with unread data in it can lose the answer.
+            data = self.rfile.read(min(n, 1 << 20)) if n > 0 else b""
             route = self._route()
             if route is None or not hmac.compare_digest(self.headers.get("X-Gdocout-Token") or "", token):
                 return self._send(403, b"forbidden", "text/plain")
             try:
-                n = int(self.headers.get("Content-Length") or 0)
-                form = json.loads(self.rfile.read(min(n, 1 << 20)) or b"{}")
+                if n < 0:
+                    raise ValueError("Content-Length")
+                form = json.loads(data or b"{}")
             except ValueError:
                 return self._json({"error": "bad request"}, 400)
             try:

@@ -1,5 +1,6 @@
 import http.client
 import json
+import socket
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -116,6 +117,28 @@ def test_actions_need_the_secret_header(server):
     assert call(port, "POST", f"/{token}/api/command", {"source": "/s", "dest": "/d"})[0] == 403
     code, body = call(port, "POST", f"/{token}/api/command", {"source": "/s", "dest": "/d"}, {"X-Gdocout-Token": token})
     assert code == 200 and json.loads(body)["command"].startswith("gdocout copy")
+
+
+def test_a_refused_request_is_read_before_it_is_answered(server):
+    """Closing a connection with unread data in it resets it, and Windows then drops the answer (CI, 2026-12-22)."""
+    port, token = server
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as c:
+        c.sendall(f"POST /{token}/api/command HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 2\r\n\r\n".encode())
+        c.settimeout(0.5)
+        with pytest.raises(socket.timeout):
+            c.recv(1)
+        c.settimeout(10)
+        c.sendall(b"{}")
+        assert b" 403 " in c.recv(100)
+
+
+@pytest.mark.parametrize("length", ["-1", "two"])
+def test_a_length_that_is_none_is_refused(server, length):
+    port, token = server
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as c:
+        c.sendall(f"POST /{token}/api/stop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Gdocout-Token: {token}\r\n"
+                  f"Content-Length: {length}\r\n\r\n".encode())
+        assert b" 400 " in c.recv(100)
 
 
 def test_scan_and_folder_listing(server, tmp_path):
