@@ -7,9 +7,12 @@ So all three move together on every release.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 from pathlib import Path
+
+import pytest
 
 from gdocout import __version__
 
@@ -39,7 +42,7 @@ WIN_CHECK = re.compile(r'\[ "\$\(certutil -hashfile ~/\.local/bin/(gdocout-[0-9.
 def test_skill_installs_its_own_release_wheel_checked_by_sha256():
     """The directory refuses an install step that pins a version without a checksum (2026-11-28). Every line of the
     skill that installs gdocout downloads this release's wheel, checks it with shasum before installing it, and
-    installs that local file; tools/pin_wheel.py --check (release.sh) proves the hash is the built wheel's."""
+    installs that local file. Whether the hash is the wheel's isn't checked here."""
     skill = SKILL.read_text(encoding="utf-8")
     wheel = f"gdocout-{__version__}-py3-none-any.whl"
     lines = [ln for ln in skill.splitlines() if INSTALL.search(ln)]
@@ -71,3 +74,17 @@ def test_build_backend_is_pinned_exactly_on_every_supported_python():
     reqs = re.findall(r'"([^"]+)"', block)
     assert reqs == ["hatchling==1.33.0; python_version >= '3.10'", "hatchling==1.27.0; python_version < '3.10'"], reqs
     assert re.search(r'^requires-python = ">=3\.9"$', pyproject, re.M), "the 3.9 pin goes when 3.9 does"
+
+
+def test_the_readmes_install_line_is_read_and_a_wrong_one_is_refused():
+    spec = importlib.util.spec_from_file_location("try_install_lines", ROOT / "tools" / "try_install_lines.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    line, version = tool.install_line((ROOT / "README.md").read_text(encoding="utf-8"))
+    assert version == __version__ and line.startswith("uv tool install https://")
+    with pytest.raises(SystemExit, match="found 0"):
+        tool.install_line("uv tool install gdocout\n")
+    with pytest.raises(SystemExit, match="found 2"):
+        tool.install_line(f"{line}\n{line}\n")
+    with pytest.raises(SystemExit, match="gdocout 9.9.9 from the release v"):
+        tool.install_line(line.replace(f"gdocout-{version}-", "gdocout-9.9.9-"))

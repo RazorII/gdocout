@@ -1,7 +1,7 @@
 name: provenance
 
 # Attests how a release's wheel was built. When a release is published, the rebuild job rebuilds the wheel
-# from the release's tag exactly as scripts/release.sh builds it (tools/pin_wheel.py: `uv build --wheel` from a
+# from the release's tag exactly as scripts/release.sh builds it (tools/build_wheel.py: `uv build --wheel` from a
 # clean `git archive` of the tagged commit, with the build backend pinned exactly in pyproject.toml) and checks
 # that its SHA-256 equals the wheel attached to the release. Only then does the attest job attest that digest
 # with GitHub's build provenance (SLSA), so `gh attestation verify <wheel> --repo RazorII/gdocout` checks a
@@ -57,7 +57,7 @@ jobs:
         run: |
           uv run --no-project python -c 'import sys, zlib; print("Python", sys.version); print("zlib", zlib.ZLIB_RUNTIME_VERSION)'
       - name: Rebuild the wheel from the tag, as scripts/release.sh does
-        run: uv run --no-project python tools/pin_wheel.py --out "$RUNNER_TEMP/rebuilt"
+        run: uv run --no-project python tools/build_wheel.py --out "$RUNNER_TEMP/rebuilt"
       - name: The rebuilt wheel is the one attached to the release
         id: wheel
         env:

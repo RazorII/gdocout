@@ -1,9 +1,27 @@
 name: test
 
+# test           the suite, offline against a fake Google, on the oldest supported Python and the newest ones, on all
+#                three systems; on Python 3.13 also against the real Google, on its own public samples
+# install-lines  the README's install line, run as written but aimed at the last published release, since the line's
+#                own release doesn't exist until it's released
+# wheel          the release wheel, built on macOS as provenance.yml rebuilds it after a release: its SHA-256 must be
+#                the one a local tools/build_wheel.py prints for the same commit
+# python-org     python.org's own Python on a Mac, without its "Install Certificates" step: it holds no certificates,
+#                so gdocout 0.1.3 can't download there, and this checkout can
+# ci-ok          passes only when every job above passed: the one check to read before a pull request is merged, and
+#                the one scripts/release.sh asks for on the commit it releases
+#
+# A pushed tag starts nothing here: the same commit's push to main does. The token is read-only, there are no stored
+# secrets, and no checkout keeps credentials. Action versions are pinned to commit SHAs (tests/test_workflows.py).
+
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -11,7 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python: ["3.9", "3.13"]
+        python: ["3.9", "3.13", "3.14", "3.15"]
         # ubuntu-latest is Ubuntu 26.04, which setup-python has no 3.9 for; 24.04 still proves the 3.9 minimum on Linux
         exclude:
           - os: ubuntu-latest
@@ -20,9 +38,12 @@ jobs:
           - os: ubuntu-24.04
             python: "3.9"
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: Install gdocout
@@ -37,19 +58,18 @@ jobs:
           GDOCOUT_NETWORK_TESTS: "1"
         run: python -m pytest -v tests/test_network.py
 
-  # The skill's install lines for each system, run as written against 0.1.2's published wheel (the lines'
-  # own release doesn't exist until they're released): shasum on macOS and Linux, certutil on Windows.
   install-lines:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,16 +77,115 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           version: "0.13.5"
-      - name: The skill's uv line installs a checked wheel, and refuses a wrong one
-        run: uv run --no-project python tools/try_install_lines.py --as 0.1.2 f82f1fe7571fd1b8738d19a4f52ab266a3a7b64fbfc27a55fd47a95bb9fb1e1d
+      - name: The README's line installs a published wheel
+        run: uv run --no-project python tools/try_install_lines.py --as 0.1.3
 
-  # One check that says every test job above passed: the one to read before a pull request is merged.
+  wheel:
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.5"
+      - name: The Python and zlib that build the wheel
+        run: |
+          uv run --no-project python -c 'import sys, zlib; print("Python", sys.version); print("zlib", zlib.ZLIB_RUNTIME_VERSION)'
+      - name: Build the wheel and print its SHA-256
+        run: |
+          git log -1 --format='commit %H'
+          uv run --no-project python tools/build_wheel.py
+
+  python-org:
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHON_ORG: "3.15.3"
+      # Google's own public sample Doc, as in tests/test_network.py
+      SAMPLE: https://docs.google.com/document/d/195j9eDD3ccgjQRttHhJPymLJUCOUjs-jmwTrekvdjFE/edit
+      OLD_WHEEL: https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl
+      OLD_SHA256: 11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download Python from python.org and check Apple's signature on it
+        run: |
+          pkg="$RUNNER_TEMP/python.pkg"
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "$pkg" \
+            "https://www.python.org/ftp/python/$PYTHON_ORG/python-$PYTHON_ORG-macos11.pkg"
+          signature="$(pkgutil --check-signature "$pkg")" || { echo "$signature"; echo "::error::the package's signature isn't valid"; exit 1; }
+          echo "$signature"
+          case "$signature" in
+            *"signed by a developer certificate issued by Apple for distribution"*"1. Developer ID Installer: Python Software Foundation ("*) ;;
+            *) echo "::error::the package isn't signed by the Python Software Foundation"; exit 1 ;;
+          esac
+      - name: Install it, without its Install Certificates step
+        run: |
+          # The machine may already hold this Python with certificates put in: start without it.
+          sudo rm -rf "/Library/Frameworks/Python.framework/Versions/${PYTHON_ORG%.*}"
+          sudo installer -pkg "$RUNNER_TEMP/python.pkg" -target /
+          python="/Library/Frameworks/Python.framework/Versions/${PYTHON_ORG%.*}/bin/python${PYTHON_ORG%.*}"
+          [ "$("$python" -c 'import platform; print(platform.python_version())')" = "$PYTHON_ORG" ] \
+            || { echo "::error::$python isn't Python $PYTHON_ORG"; exit 1; }
+          echo "PYTHON=$python" >> "$GITHUB_ENV"
+      - name: This Python holds no certificates
+        run: |
+          "$PYTHON" - <<'CHECK'
+          import os, ssl, sys
+          paths = ssl.get_default_verify_paths()
+          held = ssl.create_default_context().cert_store_stats()["x509_ca"]
+          folder = os.listdir(paths.capath) if paths.capath else []
+          print("Python", sys.version)
+          print("certificates held:", held, "file:", paths.cafile, "folder:", paths.capath, "with", len(folder), "files")
+          if held or paths.cafile or folder:
+              sys.exit("::error::this Python already has certificates, so it can't show what happens without them")
+          CHECK
+      - name: gdocout 0.1.3 can't download here
+        run: |
+          mkdir "$RUNNER_TEMP/old"
+          curl -fsSL --proto '=https' --proto-redir '=https' -o "$RUNNER_TEMP/old/gdocout.whl" "$OLD_WHEEL"
+          echo "$OLD_SHA256  $RUNNER_TEMP/old/gdocout.whl" | shasum -a 256 -c -
+          "$PYTHON" -m zipfile -e "$RUNNER_TEMP/old/gdocout.whl" "$RUNNER_TEMP/old/code"
+          rc=0
+          said="$(PYTHONPATH="$RUNNER_TEMP/old/code" "$PYTHON" -m gdocout link "$SAMPLE" --dest "$RUNNER_TEMP/old/files" --json 2>&1)" || rc=$?
+          echo "$said"
+          [ "$rc" -ne 0 ] || { echo "::error::0.1.3 downloaded the sample, so this job proves nothing"; exit 1; }
+          case "$said" in
+            *CERTIFICATE_VERIFY_FAILED*) ;;
+            *) echo "::error::0.1.3 failed, but not over certificates"; exit 1 ;;
+          esac
+      - name: This version can
+        run: |
+          PYTHONPATH=src "$PYTHON" -m gdocout link "$SAMPLE" --dest "$RUNNER_TEMP/new" --json
+          ls -l "$RUNNER_TEMP/new"
+          found="$(find "$RUNNER_TEMP/new" -name '*.docx' -size +0)"
+          [ -n "$found" ] || { echo "::error::no Word file arrived"; exit 1; }
+
   ci-ok:
     if: always()
-    needs: [test, install-lines]
+    needs: [test, install-lines, wheel, python-org]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Every test job passed
+      - name: Every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "test jobs: ${{ needs.test.result }}; install lines: ${{ needs.install-lines.result }}"
-          [ "${{ needs.test.result }}" = success ] && [ "${{ needs.install-lines.result }}" = success ]
+          echo "results: $RESULTS"
+          [ -n "$RESULTS" ] || exit 1
+          for result in $RESULTS; do
+            [ "$result" = success ] || exit 1
+          done

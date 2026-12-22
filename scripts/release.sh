@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# Tag an gdocout release, push it, publish it as an immutable GitHub release with its wheel, and prove it.
+# Tag a gdocout release, push it, publish it as an immutable GitHub release with its wheel, and prove it.
 #
-# The plugin's skill installs gdocout from the wheel attached to this version's GitHub release,
-# and checks the download against a SHA-256 written into the skill before uv installs it. So a
-# release ships exactly one asset, gdocout-X.Y.Z-py3-none-any.whl, and that file must be the
-# wheel the skill pins: a release without it, or with any other file under that name, breaks every
-# new install. The pin is written before the release exists (tools/pin_wheel.py --write, committed
-# on its own), because the build backend is pinned exactly and one commit builds the same wheel byte
-# for byte. `git push --follow-tags` skips lightweight tags, so a tag can stay local without anyone
-# noticing.
+# The Claude plugin's marketplace serves GitHub's main, so main moves only together with the tag, in one push. The
+# release ships one asset, gdocout-X.Y.Z-py3-none-any.whl, which the README's install line names. Nothing in the
+# repo pins the wheel's SHA-256: it is taken from the file this script builds and uploads, and written into the
+# release notes.
+# `git push --follow-tags` skips lightweight tags, so a tag can stay local without anyone noticing.
 #
 # Before anything is tagged this script refuses unless:
-#   - RELEASE_SCAN names a command that is found (below); it is checked before anything else runs;
-#   - the version is X.Y.Z and src/gdocout/__init__.py's __version__ line says it;
+#   - the version is X.Y.Z, the release notes are a file, and RELEASE_SCAN names a command that is found (below);
+#     these are checked before anything else runs;
+#   - src/gdocout/__init__.py's __version__ line says that version;
 #   - tests/test_release.py passes, the tree is clean, and this checkout is on main;
 #   - every commit that isn't on GitHub's main yet, and the name and email git will put on the tag,
 #     are RazorII's, with RazorII's GitHub noreply address as both author and committer email. What
@@ -23,36 +21,48 @@
 #   - Gate 2: the whole offline suite passes (the live Google tests are CI's job);
 #   - Gate 3: GitHub's immutable releases are on for the repo, so a published release, its tag and
 #     its wheel can never change;
-#   - Gate 4: the wheel built from HEAD (tools/pin_wheel.py --check, which builds it from a clean
-#     export of HEAD) is the one the skill and the plugin README pin: its SHA-256 is hashed again
-#     here, from the very file this script uploads, and compared with both pins;
-#   - Gate 5: the release scan (RELEASE_SCAN) finds nothing in that wheel.
+#   - Gate 4: the wheel
+#     builds from a clean export of HEAD (tools/build_wheel.py), and its SHA-256, hashed here from the very
+#     file this script uploads, fills the one <…> in the release notes. Notes without that mark, or with one left
+#     over, stop the release;
+#   - Gate 5: the release scan (RELEASE_SCAN) finds nothing in that wheel or in the filled-in notes;
+#   - Gate 6: the newest check run named ci-ok on exactly this commit concluded success. The commit isn't on main
+#     yet: push it to a branch first, and CI runs on it there. A release that stopped after its push goes on once
+#     the ci-ok run which that push started on main is green.
 # Then it makes the annotated tag (a rerun accepts this release's own annotated tag at HEAD), checks
 # the tagger like the commits, pushes the branch and the tag in one --atomic push, and checks the
 # tag is on GitHub. Then, in GitHub's documented order for immutable releases: it creates the
-# release as a draft, uploads the wheel, checks that the draft holds exactly that one asset at the
-# pinned digest, publishes it, and checks that the published release is immutable with the same
-# digest. A rerun resumes: a draft without the wheel gets it, a draft with the wheel at the pinned
-# digest is published, and a published release is only checked. A draft holding anything else
+# release as a draft with the filled-in notes, uploads the wheel, checks that the draft holds exactly that one asset
+# at the built wheel's digest, publishes it, and checks that the published release is immutable with the same
+# digest. A rerun resumes: a draft without the wheel gets it, a draft with the wheel at that digest
+# is published, and a published release is only checked. A draft holding anything else
 # stops the release until that asset is deleted on GitHub. A published release is never edited to
 # change what it ships: a mistake is fixed by the next patch version.
 #
-# usage: RELEASE_SCAN='<command> [args...]' scripts/release.sh X.Y.Z
+# usage: RELEASE_SCAN='<command> [args...]' scripts/release.sh X.Y.Z NOTES.md
+# NOTES.md: the release notes, UTF-8, with one <…> where the wheel's SHA-256 goes (exactly that mark: <wheel> is
+# ordinary text). A relative path is taken from where you start the script. Keep the file outside the repo, or the
+# tree isn't clean.
 # Environment: PYTHON (default python3) has gdocout[test] installed; uv is on PATH (or UV names
-# it) for tools/pin_wheel.py's build. RELEASE_SCAN is required: the maintainer's release scan, a
-# command (split on whitespace, never globbed; one line) that is run with the built wheel as its
-# last argument (a relative command path is taken from where you start the script). A non-zero exit
+# it) for tools/build_wheel.py's build. RELEASE_SCAN is required: the maintainer's release scan, a
+# command (split on whitespace, never globbed; one line) that is run with the built wheel and the filled-in notes as
+# its last two arguments (a relative command path is taken from where you start the script). A non-zero exit
 # stops the release before anything is tagged. Without RELEASE_SCAN, or when its command isn't
 # found, the script refuses to run at all.
 set -euo pipefail
-v="${1:?usage: RELEASE_SCAN='<command> [args...]' scripts/release.sh X.Y.Z}"
+usage="usage: RELEASE_SCAN='<command> [args...]' scripts/release.sh X.Y.Z NOTES.md"
+v="${1:?$usage}"
+notes="${2:?$usage}"
+[ $# -eq 2 ] || { echo "$usage" >&2; exit 1; }
 [[ "$v" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "not a version: $v" >&2; exit 1; }
-no_scan="RELEASE_SCAN must hold the release scan command, which gets the built wheel as its argument; refusing to release"
+case "$notes" in /*) ;; *) notes="$PWD/$notes" ;; esac   # the script cds to the repo top below
+[ -f "$notes" ] || { echo "no release notes at $notes" >&2; exit 1; }
+no_scan="RELEASE_SCAN must hold the release scan command, which gets the built wheel and the release notes as its arguments; refusing to release"
 [ -n "${RELEASE_SCAN:-}" ] || { echo "RELEASE_SCAN is unset or empty. $no_scan" >&2; exit 1; }
 case "$RELEASE_SCAN" in *$'\n'*) echo "RELEASE_SCAN holds more than one line. $no_scan" >&2; exit 1 ;; esac
 read -ra scan <<< "$RELEASE_SCAN"
 [ ${#scan[@]} -gt 0 ] || { echo "RELEASE_SCAN holds no command. $no_scan" >&2; exit 1; }
-case "${scan[0]}" in /*) ;; */*) scan[0]="$PWD/${scan[0]}" ;; esac   # the script cds to the repo top below
+case "${scan[0]}" in /*) ;; */*) scan[0]="$PWD/${scan[0]}" ;; esac   # the same
 command -v -- "${scan[0]}" >/dev/null || { echo "RELEASE_SCAN's command isn't found: ${scan[0]}. $no_scan" >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)"
 grep -qE "^__version__ = \"${v//./\\.}\"([[:space:]]|\$)" src/gdocout/__init__.py \
@@ -98,7 +108,7 @@ emails="$( { git log --format='%ae%n%ce' "$range"; echo "$cfg_email"; } | sort -
 [ "$emails" = "$noreply" ] || { echo "commits and the tag must carry $noreply (git config user.email $noreply); found: $(echo $emails)" >&2; exit 1; }
 
 cat > "$work/helper.py" <<'PY'
-"""release.sh's helper: read pytest's report, the wheel and its pins, and GitHub's answers."""
+"""release.sh's helper: read pytest's report, the wheel, the release notes and GitHub's answers."""
 import hashlib
 import json
 import re
@@ -107,9 +117,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 SLUG = "RazorII/gdocout"
-PINNED = ("claude-plugin/skills/gdocout/SKILL.md", "claude-plugin/README.md")
-# The skill's check line, which the plugin README shows too: echo "<sha256>  $HOME/.local/bin/<wheel>" | shasum ...
-PIN = re.compile(r'echo "([0-9a-f]{64})  \$HOME/\.local/bin/(gdocout-[0-9.]+-py3-none-any\.whl)" \| shasum -a 256 -c -')
+MARK = "<…>"            # where the wheel's SHA-256 goes in the release notes
 
 
 def die(msg):
@@ -127,20 +135,25 @@ def no_skips(report, rc):
 
 
 def wheel(folder, name):
-    """The folder holds exactly this release's wheel, pinned by the skill and the plugin README; prints its SHA-256."""
+    """The folder holds exactly this release's wheel; prints its SHA-256."""
     built = sorted(p.name for p in Path(folder).glob("*.whl"))
     if built != [name]:
-        die(f"tools/pin_wheel.py built {built}, expected [{name!r}]")
-    sha = hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest()
-    for doc in PINNED:
-        if not Path(doc).is_file():
-            die(f"{doc} is missing: the skill's pin is read from it")
-        pins = set(PIN.findall(Path(doc).read_text(encoding="utf-8")))
-        if pins != {(sha, name)}:
-            found = ", ".join(f"{s} for {n}" for s, n in sorted(pins)) or "nothing"
-            die(f"{doc} pins {found}; the built wheel is {sha} for {name}. "
-                "Run python3 tools/pin_wheel.py --write and commit the pin")
-    print(sha)
+        die(f"tools/build_wheel.py built {built}, expected [{name!r}]")
+    print(hashlib.sha256((Path(folder) / name).read_bytes()).hexdigest())
+
+
+def notes(source, sha, filled):
+    """The release notes with the wheel's SHA-256 in place of their one mark, written to ``filled``."""
+    try:
+        text = Path(source).read_bytes().decode("utf-8")
+    except (OSError, ValueError) as exc:
+        die(f"couldn't read the release notes as UTF-8: {exc}")
+    if MARK not in text:
+        die(f"the release notes have no {MARK} for the wheel's SHA-256")
+    text = text.replace(MARK, sha, 1)
+    if MARK in text:
+        die(f"the release notes still have a {MARK} once the wheel's SHA-256 is filled in: only that one may be open")
+    Path(filled).write_bytes(text.encode("utf-8"))
 
 
 def gh_answer(path, err, rc, what):
@@ -172,8 +185,26 @@ def immutable(path, err, rc):
             "(Settings, General, Releases) before tagging")
 
 
+def ci_ok(path, err, rc, head):
+    """HEAD's check run named ci-ok, the latest one GitHub lists for it, concluded success."""
+    answer = gh_answer(path, err, rc, f"the check runs of {head}")
+    if answer is None:
+        die(f"GitHub has no commit {head}: push it to a branch and wait for ci-ok")
+    runs = answer.get("check_runs") if isinstance(answer, dict) else None
+    if not isinstance(runs, list):
+        die(f"couldn't read the check runs of {head}: GitHub's answer has no check_runs list")
+    mine = [r for r in runs if isinstance(r, dict) and r.get("name") == "ci-ok" and r.get("head_sha") == head]
+    if not mine:
+        die(f"no ci-ok check run on {head} yet: push it to a branch and wait for ci-ok")
+    latest = max(mine, key=lambda r: r.get("id") if isinstance(r.get("id"), int) else -1)
+    if latest.get("status") != "completed":
+        die(f"ci-ok on {head} hasn't finished ({latest.get('status')}): wait for ci-ok")
+    if latest.get("conclusion") != "success":
+        die(f"ci-ok on {head} concluded {latest.get('conclusion')}: fix it, push and wait for ci-ok")
+
+
 def assets(release, sha, name):
-    """What keeps the release from holding exactly the wheel at its pinned digest, and whether GitHub
+    """What keeps the release from holding exactly the wheel at its digest, and whether GitHub
     hasn't given the wheel a digest yet."""
     attached = release.get("assets") or []
     ours = [a for a in attached if a.get("name") == name]
@@ -183,7 +214,7 @@ def assets(release, sha, name):
     elif ours[0].get("digest") is None:
         pending = True
     elif ours[0].get("digest") != f"sha256:{sha}":
-        problems.append(f"{name} has digest {ours[0].get('digest')}, the skill pins sha256:{sha}")
+        problems.append(f"{name} has digest {ours[0].get('digest')}, the built wheel is sha256:{sha}")
     problems += [f"{a.get('name')} is attached, and only {name} belongs there"
                  for a in attached if a.get("name") != name]
     return problems, pending
@@ -240,14 +271,16 @@ def check(path, tag, sha, name, mode):
 
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
-    {"no-skips": no_skips, "wheel": wheel, "immutable": immutable, "state": state, "check": check}[cmd](*args)
+    {"no-skips": no_skips, "wheel": wheel, "notes": notes, "immutable": immutable, "ci-ok": ci_ok, "state": state,
+     "check": check}[cmd](*args)
 PY
 helper() { "$py" "$work/helper.py" "$@"; }
 
 # Gate 1: the repo-level tests, strict. A missing document or a left-over TBD marker fails instead of skipping.
 rc=0
 GDOCOUT_RELEASE_STRICT=1 "$py" -m pytest -q -p no:cacheprovider -rs --junitxml "$work/repo.xml" \
-  tests/test_release.py tests/test_plugin_folder.py tests/test_pin_wheel.py tests/test_workflows.py || rc=$?
+  tests/test_release.py tests/test_plugin_folder.py tests/test_build_wheel.py \
+  tests/test_docs.py tests/test_workflows.py || rc=$?
 [ -f "$work/repo.xml" ] || { echo "the repo-level tests didn't run (pytest exit $rc)" >&2; exit 1; }
 helper no-skips "$work/repo.xml" "$rc"
 
@@ -260,16 +293,24 @@ rc=0
 gh api "repos/$slug/immutable-releases" > "$work/immutable.json" 2> "$work/immutable.err" || rc=$?
 helper immutable "$work/immutable.json" "$work/immutable.err" "$rc"
 
-# Gate 4: the wheel. pin_wheel.py builds it from a clean export of HEAD and exits 1 when the skill or
-# the plugin README pins another; the helper hashes the copy it kept, which is the file uploaded
-# below, and compares it with both pins again.
-"$py" tools/pin_wheel.py --check --out "$work/dist" > "$work/pin.txt"
+# Gate 4: what ships. build_wheel.py builds the wheel from a clean
+# export of HEAD; the helper hashes the copy it kept, which is the file uploaded below, and fills that SHA-256 into
+# the release notes.
+"$py" tools/build_wheel.py --out "$work/dist" > "$work/built.txt"
 sha="$(helper wheel "$work/dist" "$name")"
 wheel="$work/dist/$name"
-echo "$name is the wheel the skill pins, sha256:$sha"
+helper notes "$notes" "$sha" "$work/release-notes.md"
+notes="$work/release-notes.md"
+echo "$name is built from HEAD, sha256:$sha"
 
-# Gate 5: the release scan on the wheel this release ships.
-"${scan[@]}" "$wheel" || { echo "the release scan stopped the release: see its findings above" >&2; exit 1; }
+# Gate 5: the release scan on the wheel this release ships and the notes it is published with.
+"${scan[@]}" "$wheel" "$notes" || { echo "the release scan stopped the release: see its findings above" >&2; exit 1; }
+
+# Gate 6: CI passed on exactly this commit. It isn't asked to be GitHub's main: main moves only with the tag, below.
+head_sha="$(git rev-parse HEAD)"
+rc=0
+gh api "repos/$slug/commits/$head_sha/check-runs?check_name=ci-ok&per_page=100" > "$work/checks.json" 2> "$work/checks.err" || rc=$?
+helper ci-ok "$work/checks.json" "$work/checks.err" "$rc" "$head_sha"
 
 # The tag. A rerun after a failed push finds its own annotated tag already at HEAD and pushes it
 # again. A tag anywhere else, or a lightweight one, stops here, and git tag -a never replaces one.
@@ -290,7 +331,7 @@ if [ "$tagger_name" != "$publisher" ] || [ "$tagger_email" != "$noreply" ]; then
 fi
 
 # --atomic: main and the tag land together or not at all, so a refused tag can't leave main published
-# without its release (installs pin to the release's wheel).
+# without its release (the README installs the release's wheel).
 git push --atomic origin HEAD "refs/tags/$tag"
 git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null || { echo "$tag did not reach GitHub" >&2; exit 1; }
 echo "$tag is on GitHub"
@@ -302,7 +343,7 @@ st="$(helper state "$work/releases.json" "$tag" "$sha" "$name")"
 state="${st%% *}"; id="${st##* }"
 if [ "$state" = missing ]; then
   gh release create "$tag" --repo "$slug" --verify-tag --draft --title "gdocout $v" \
-    --notes "gdocout $v. Release notes follow."
+    --notes-file "$notes"
   # GitHub's release listing can lag the create by a few seconds, so look again before giving up.
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     gh api "repos/$slug/releases?per_page=100" > "$work/releases.json"
@@ -326,7 +367,8 @@ if [ "$state" != published ]; then
     sleep 3
   done
   [ "$verdict" = ok ] || { echo "GitHub hasn't given $name on the $tag draft a digest yet: run this again in a minute" >&2; exit 1; }
-  gh release edit "$tag" --repo "$slug" --draft=false
+  # The notes again: a draft from an earlier run may hold an older version of them.
+  gh release edit "$tag" --repo "$slug" --notes-file "$notes" --draft=false
 fi
 gh api "repos/$slug/releases/$id" > "$work/published.json"
 helper check "$work/published.json" "$tag" "$sha" "$name" published > /dev/null
