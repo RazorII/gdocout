@@ -182,8 +182,8 @@ def notes(source, sha, filled, version):
         die(f"couldn't read the release notes as UTF-8: {exc}")
     if MARK not in text:
         die(f"the release notes have no {MARK} for the wheel's SHA-256")
-    # Neither 9.9.9.1 nor 9.9.9-rc1 names 9.9.9; a full stop after it is fine.
-    this = rf"(?<![0-9.]){re.escape(version)}(?!\w|[.+-]\w)"
+    # Neither 9.9.9.1 nor 9.9.9-rc1 names 9.9.9; a full stop after it is fine, and so is the wheel's file name.
+    this = rf"(?<![0-9.]){re.escape(version)}(?!\w|(?!-py3-none-any\.whl)[.+-]\w)"
     if not re.search(this, text):
         die(f"the release notes don't name {version}: are they another release's?")
     if not re.search(r"\w", re.sub(rf"v?{this}", "", text.replace(MARK, ""))):

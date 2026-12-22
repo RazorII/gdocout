@@ -26,7 +26,8 @@ NOREPLY = "1577315+RazorII@users.noreply.github.com"
 ORIGIN = "https://github.com/RazorII/gdocout.git"
 WHEEL = "gdocout-9.9.9-py3-none-any.whl"
 SHA = hashlib.sha256(b"a wheel").hexdigest()
-NOTES = "gdocout 9.9.9: Größer – now for bigger files, too.\n\nSHA-256 of <wheel>: <…>\n"
+# As the real ones are written: only the wheel's file name names the version.
+NOTES = f"Größer – now for <bigger> files, too.\n\nSHA-256 of `{WHEEL}`: `<…>`\n"
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="releases are cut on macOS; the script needs a POSIX shell")
 
 # In front of every fake: when "<name> <arguments>" matches the pattern $WHEN for the first time, run $DO.
@@ -295,7 +296,7 @@ def test_a_release_pushes_main_and_its_tag_and_publishes_the_wheel_with_its_hash
     assert rel["assets"] == [{"name": WHEEL, "digest": f"sha256:{SHA}"}] and rel["name"] == "gdocout 9.9.9"
     assert rel["draft"] is False and rel["prerelease"] is False
     filled = NOTES.replace("<…>", SHA)
-    assert rel["notes"] == filled and "<wheel>" in filled
+    assert rel["notes"] == filled and "<bigger>" in filled
     assert Path(f"{r.log}.scanned").read_bytes().decode("utf-8") == filled, "the scan reads what is published"
 
 
@@ -524,7 +525,7 @@ def test_a_draft_made_earlier_or_by_hand_gets_this_title_and_these_notes(pushed:
     assert r.returncode == 0, r.stdout
     rel, = pushed.state()["releases"]
     assert rel["name"] == "gdocout 9.9.9" and rel["prerelease"] is False and rel["draft"] is False
-    assert rel["notes"].startswith("gdocout 9.9.9: Größer") and [a["name"] for a in rel["assets"]] == [WHEEL]
+    assert rel["notes"].startswith("Größer") and [a["name"] for a in rel["assets"]] == [WHEEL]
 
 
 def test_a_published_release_is_only_checked_and_the_notes_are_said_to_be_unused(pushed: Release, after: tuple):
