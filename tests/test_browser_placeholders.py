@@ -229,7 +229,21 @@ def test_a_file_from_another_site_is_neither_named_nor_counted(dl):
     ("https://docs.google.com/uc?export=download&id=ours1aaaaaaa", browser.OURS),
     ("blob:https://docs.google.com/ours1aaaaaaa", browser.OURS),
     ("http://docs.google.com/document/d/ours1aaaaaaa/export", browser.UNSAID),  # not https
-    ("https://docs.google.com/document/d/xours1aaaaaaay/export", browser.UNSAID),  # only a part of another ID
+    ("https://docs.google.com/document/d/xours1aaaaaaay/export", browser.OTHER),  # ours is only a part of this ID
+    (google_address("stranger1aaaa"), browser.OTHER),  # of a document this run doesn't know
+    ("https://docs.google.com/spreadsheets/u/1/d/stranger1aaaa/export", browser.OTHER),
+    ("https://docs.google.com/uc?export=download&id=stranger1aaaa", browser.OTHER),
+    ("https://drive.usercontent.google.com/download?id=stranger1aaaa&export=download", browser.OTHER),
+    ("https://docs.google.com/", browser.UNSAID),
+    ("https://docs.google.com/some/new/form?of=address", browser.UNSAID),
+    ("https://doc-00-aa-docs.googleusercontent.com/some/new/form", browser.UNSAID),
+    ("https://docs.google.com/a/new/form/other1aaaaaa/x", browser.OTHER),
+    ("https://www.google.com/maps/d/kml?mid=ours1aaaaaaa", browser.OURS),
+    ("https://www.google.com/maps/d/u/0/kml?mid=stranger1aaaa", browser.OTHER),
+    ("https://mymaps.usercontent.google.com/some/new/form", browser.UNSAID),
+    ("https://www.google.com/some/file.docx", browser.ELSEWHERE),
+    ("https://mail.google.com/mail/u/0?view=att&attid=0.1", browser.ELSEWHERE),
+    ("https://mail-attachment.googleusercontent.com/attachment/u/0/?view=att&attid=0.1", browser.ELSEWHERE),
     ("https://docs.google.com/d/other1aaaaaa/export?next=/d/ours1aaaaaaa/", browser.OTHER),
     ("https://notgoogle.com/d/ours1aaaaaaa", browser.ELSEWHERE),
     ("https://google.com.example.net/d/ours1aaaaaaa", browser.ELSEWHERE),
@@ -240,6 +254,31 @@ def test_a_file_from_another_site_is_neither_named_nor_counted(dl):
 ])
 def test_what_an_address_says(address, says):
     assert browser.origin([address], "ours1aaaaaaa", {"ours1aaaaaaa", "other1aaaaaa"}) == says
+
+
+EDIT_PAGE = "https://docs.google.com/document/d/ours1aaaaaaa/edit"
+
+
+@pytest.mark.parametrize("download, referrer, says", [
+    (google_address("other1aaaaaa"), EDIT_PAGE, browser.OTHER),
+    (google_address("stranger1aaaa"), EDIT_PAGE, browser.OTHER),
+    ("https://example.com/x.docx", EDIT_PAGE, browser.ELSEWHERE),
+    ("https://mail.google.com/mail/u/0?view=att", EDIT_PAGE, browser.ELSEWHERE),
+    (google_address("ours1aaaaaaa"), "https://example.com/links", browser.OURS),
+    ("about:internet", EDIT_PAGE, browser.OURS),
+    ("https://docs.google.com/some/new/form", EDIT_PAGE, browser.OURS),
+    ("https://docs.google.com/some/new/form", "https://example.com/links", browser.ELSEWHERE),
+])
+def test_the_downloads_own_address_decides_before_the_page_it_came_from(download, referrer, says):
+    assert browser.origin([download, referrer], "ours1aaaaaaa", {"ours1aaaaaaa", "other1aaaaaa"}) == says
+    zone = f"[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl={referrer}\r\nHostUrl={download}\r\n".encode()
+    assert browser.origin(browser._zone_addresses(zone), "ours1aaaaaaa", {"ours1aaaaaaa", "other1aaaaaa"}) == says
+
+
+@pytest.mark.parametrize("mark", [google_address("stranger1aaaa"), "https://mail.google.com/mail/u/0?view=att"], ids=["a Doc", "an attachment"])
+def test_a_strangers_file_with_the_right_name_is_not_taken(dl, mark):
+    dl.land("Budget.docx", mark=[mark])
+    assert dl.wait("Budget") == ([] if "mail" in mark else ["Budget.docx"])
 
 
 LONG = "Minutes of the yearly meeting of all the members " * 5  # over 200 characters
@@ -262,6 +301,23 @@ LONG = "Minutes of the yearly meeting of all the members " * 5  # over 200 chara
     ("Report (2)", "Report (2) (1).docx", True),
     ("Report-1", "Report-1.docx", True),
     ("Report-1", "Report-2.docx", False),
+    ("Report-1", "Report-1 (1).docx", True),
+    ("Report-1", "Report.docx", False),
+    ("Report (1)", "Report.docx", True),  # Google Drive's own number for a second file of this name
+    ("Invoice (3)", "Invoice (3).docx", True),
+    ("Invoice (3)", "Invoice (5).docx", False),
+    ("Invoice (3)", "Invoice-5.docx", False),
+    ("Invoice (3)", "Invoice (3) (5).docx", True),
+    ("Invoice 3", "Invoice (3).docx", False),
+    ("Invoice 3", "Invoice 3 (1).docx", True),
+    ("Version 1.2", "Version 12.docx", False),
+    ("Version 1.2", "Version 12 (1).docx", False),
+    ("Version 1.2", "Version 1.2 (1).docx", True),
+    ("Version 1.2 (3)", "Version 12.docx", False),
+    ("Minutes 2024", "Minutes 2024-11.docx", False),
+    ("Minutes 2024-11", "Minutes 2024.docx", False),
+    ("Ready in 2024?", "Ready in 2024_.docx", True),
+    ("Ready in 2024?", "Ready in 2024_ (1).docx", True),
     ("Report 2024", "Report 2025.docx", False),
     ("Report (2024)", "Report.docx", False),
     ("Report.docx", "Report.docx", True),
@@ -298,6 +354,7 @@ def test_a_title_that_timed_out_is_never_taken_by_name(dl):
     late = ["Report"]
     assert dl.wait("Report", late=late) == ["Report.docx"]
     assert dl.wait("Report (1)", late=late) == ["Report.docx"]
+    assert dl.wait("Report", late=["Report (3)"]) == ["Report.docx"]
     assert dl.wait("★ ❤️", late=late) == ["Report.docx"]
     assert dl.wait("Report") == "Report.docx"  # nothing was late: it's taken
     dl.marks["Report.docx"] = [google_address("ours1aaaaaaa")]
@@ -439,7 +496,7 @@ def test_a_broken_mark_counts_as_none(tmp_path):
 def test_a_windows_mark_in_any_encoding(encoding):
     text = "[ZoneTransfer]\r\nZoneId=3\r\nReferrerUrl=https://example.com/caf\u00e9\r\nHostUrl=https://docs.google.com/a?b=c\r\n"
     found = browser._zone_addresses(text.encode(encoding))
-    assert found == ["https://example.com/caf\u00e9", "https://docs.google.com/a?b=c"]
+    assert found == ["https://docs.google.com/a?b=c", "https://example.com/caf\u00e9"]  # the download's own address first
 
 
 def test_unknown_browser_is_refused():

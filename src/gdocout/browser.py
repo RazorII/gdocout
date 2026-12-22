@@ -165,30 +165,45 @@ def _zone_addresses(data: bytes) -> List[str]:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             text = data.decode("cp1252", "replace")
-    return re.findall(r"^[ \t]*(?:HostUrl|ReferrerUrl)[ \t]*=[ \t]*(\S+)", text, re.I | re.M)
+    found = re.findall(r"^[ \t]*(HostUrl|ReferrerUrl)[ \t]*=[ \t]*(\S+)", text, re.I | re.M)
+    return [address for _, address in sorted(found, key=lambda x: x[0].lower() != "hosturl")]
 
 
 def origin(addresses: Iterable[str], gid: str, others: Container[str] = ()) -> str:
-    """What a download's addresses say about it: our document, another one of this run, another site, or nothing."""
-    outside, ids = False, set()
-    for address in addresses:
-        try:
-            u = urlsplit(address[5:] if address.lower().startswith("blob:") else address)
-            host = (u.hostname or "").lower()
-            if not host:
-                continue  # about:internet, which a private window on Windows notes
-            if not any(host == g or host.endswith("." + g) for g in ("google.com", "googleusercontent.com")):
-                outside = True
-            elif u.scheme.lower() == "https":  # an ID counts only whole: one part of the path, or one value
-                ids.update(unquote(part) for part in u.path.split("/"))
-                ids.update(value for _, value in parse_qsl(u.query))
-        except ValueError:
-            continue
-    if gid and gid in ids:
+    """What a download's addresses say about it: our document, another one, another site, or nothing.
+
+    The first is the download's own and decides. The next is the page it was started from, which can be about something
+    else altogether, so it counts only where the first says nothing.
+    """
+    return next((said for said in (_says(a, gid, others) for a in addresses) if said != UNSAID), UNSAID)
+
+
+def _says(address: str, gid: str, others: Container[str]) -> str:
+    try:
+        u = urlsplit(address[5:] if address.lower().startswith("blob:") else address)
+        host = (u.hostname or "").lower()
+        if not host:
+            return UNSAID  # about:internet, which a private window on Windows notes
+        if not any(host == g or host.endswith("." + g) for g in ("google.com", "googleusercontent.com")):
+            return ELSEWHERE
+        known = re.search(r"(?:^|[.-])(?:docs?|drive|(?:my)?maps)[.-]", host) or u.path.startswith("/maps/")
+        if not known:  # an attachment in Gmail, for one
+            return ELSEWHERE
+        if u.scheme.lower() != "https":
+            return UNSAID
+        parts, values = [unquote(p) for p in u.path.split("/") if p], parse_qsl(u.query)
+    except ValueError:
+        return UNSAID
+    ids = {*parts, *(v for _, v in values)}  # an ID counts only whole: one part of the path, or one value
+    # Where Google puts the document's ID today: /export/…/ID (every real download), /d/ID, id=ID, and mid=ID for a map.
+    its_own = [parts[-1]] if parts[:1] == ["export"] else [
+        *(b for a, b in zip(parts, parts[1:]) if a == "d"), *(v for k, v in values if k in ("id", "mid"))]
+    its_own = [i for i in its_own if re.fullmatch(r"[\w-]{10,}", i)]
+    if gid and gid in (its_own or ids):
         return OURS
-    if outside:
-        return ELSEWHERE
-    return OTHER if any(i in others for i in ids if i) else UNSAID
+    if its_own or any(i in others for i in ids):
+        return OTHER
+    return UNSAID  # a form gdocout doesn't know, so a change at Google's end doesn't make every download fail
 
 
 OFFICE = {".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".pptx", ".ppt", ".odp", ".pdf"}
@@ -208,28 +223,36 @@ def _count(text: str) -> int:
     return sum(unicodedata.category(c)[0] in "LN" for c in text)
 
 
-def _forms(name: str) -> Tuple[str, str, str]:
-    """A title or a file name as letters: as it is, and without its numbering. And that number, if it was a "-1"."""
-    def bare(s: str) -> str:
-        base, ext = os.path.splitext(s)
-        return base if ext.lower() in OFFICE else s
-
-    name = bare(name)
-    m = NUMBERED.search(name)
-    return _letters(name), _letters(bare(name[: m.start()]) if m else name), (m.group(2) or "") if m else ""
+def _bare(name: str) -> str:
+    base, ext = os.path.splitext(name)
+    return base if ext.lower() in OFFICE else name
 
 
-def fits(name: str, title: str) -> bool:
-    """Whether a download called this can be the document with this title."""
-    got, got_plain, got_n = _forms(os.path.splitext(name)[0])
-    want, want_plain, want_n = _forms(title)
-    if not want or not got:
-        return False
-    if got == want or got_plain == want or got == want_plain:
+def _ending(text: str) -> Tuple[str, str]:
+    """The number a name ends in, and whether it's in brackets: "Version 1.2" isn't "Version 12"."""
+    m = re.search(r"(\(?)(\d+)\)?[\W_]*$", unicodedata.normalize("NFKC", text))
+    return (m.group(1), m.group(2)) if m else ("", "")
+
+
+def fits(name: str, title: str, any_number: bool = False) -> bool:
+    """Whether a download called this can be the document with this title. A browser adds a number to a name that's
+    taken, and so does Google Drive to a second file of one name: "Report (1)". With any_number, those don't count."""
+    got, want = _bare(os.path.splitext(name)[0]), _bare(title)
+    got_n, want_n = NUMBERED.search(got), NUMBERED.search(want)
+    got_plain, want_plain = _bare(got[: got_n.start()]) if got_n else got, _bare(want[: want_n.start()]) if want_n else want
+
+    def same(a: str, b: str) -> bool:
+        return bool(_letters(a)) and _letters(a) == _letters(b) and (any_number or _ending(a) == _ending(b))
+
+    if same(got, want):
         return True
-    if got_plain == want_plain:
-        return not (got_n and want_n)  # "Notes 2024-11" isn't "Notes 2024-12"
-    return any(_count(g) >= 40 and want.startswith(g) for g in (got, got_plain))  # a long name cut short
+    if same(got_plain, want) and (any_number or not (got_n and got_n.group(2) and _ending(want)[1])):
+        return True  # but "Minutes 2024-11" isn't "Minutes 2024"
+    if same(got, want_plain) and (any_number or not (want_n and want_n.group(2))):
+        return True  # Google Drive's own number is a "(1)", never a "-1"
+    if any_number and same(got_plain, want_plain):
+        return True
+    return any(_count(_letters(g)) >= 40 and _letters(want).startswith(_letters(g)) for g in (got, got_plain))  # cut short
 
 
 @dataclass
@@ -289,7 +312,7 @@ def wait_for_download(folder: Path, before: Set[str], exts: Iterable[str], timeo
                 return Download(folder / name)
             if name in said or not MARKED or clock() - since[name] >= MARK_WAIT:
                 ripe.append(name)
-        unsaid = [n for n in ripe if said.get(n, UNSAID) == UNSAID and not any(fits(n, t) for t in late)]
+        unsaid = [n for n in ripe if said.get(n, UNSAID) == UNSAID and not any(fits(n, t, any_number=True) for t in late)]
         if title is None:
             if unsaid:
                 return Download(folder / unsaid[0], guessed=True)
