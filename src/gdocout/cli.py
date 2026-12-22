@@ -271,8 +271,9 @@ def _link(args) -> int:
     dest = args.dest.expanduser().resolve()
     try:
         dest.mkdir(parents=True, exist_ok=True)
-    except FileExistsError:
-        raise run.RunError(f"{args.dest} exists and isn't a folder.") from None
+    except FileExistsError as e:  # Windows says this about a file further up the path too, and names that file
+        in_the_way = args.dest if dest.exists() else e.filename or args.dest
+        raise run.RunError(f"{in_the_way} exists and isn't a folder.") from None
     except OSError as e:
         raise run.RunError(f"couldn't create {args.dest} ({e.strerror or e})") from None
     http = fetch.Http()

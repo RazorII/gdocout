@@ -1,6 +1,7 @@
 """The link command: which file it takes from the browser, and what it does when Google says "not now"."""
 
 import json
+import os
 
 import pytest
 from conftest import make_docx
@@ -107,8 +108,24 @@ def test_a_destination_that_is_a_file(link, capsys):
     assert cli.main(["link", DOC.format("okdoc1aaaaaa"), "--dest", str(link.dest)]) == run.EXIT_USAGE
     assert capsys.readouterr().err.strip().endswith(f"{link.dest} exists and isn't a folder.")
     assert cli.main(["link", DOC.format("okdoc1aaaaaa"), "--dest", str(link.dest / "sub")]) == run.EXIT_USAGE
-    assert f"couldn't create {link.dest / 'sub'} (" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    if os.name == "nt":
+        assert said.strip().endswith(f"{link.dest} exists and isn't a folder.")
+    else:
+        assert f"couldn't create {link.dest / 'sub'} (" in said
     assert link.dest.read_bytes() == b"mine"
+
+
+def test_the_file_in_the_way_is_named_as_windows_reports_it(link, capsys, monkeypatch):
+    """Windows says "exists already" about the file further up the path, not about the folder that was asked for."""
+    link.dest.write_bytes(b"mine")
+
+    def refuse(self, *a, **kw):
+        raise FileExistsError(17, "File exists", str(link.dest))
+
+    monkeypatch.setattr(cli.Path, "mkdir", refuse)
+    assert cli.main(["link", DOC.format("okdoc1aaaaaa"), "--dest", str(link.dest / "sub")]) == run.EXIT_USAGE
+    assert capsys.readouterr().err.strip().endswith(f"{link.dest} exists and isn't a folder.")
 
 
 @pytest.mark.parametrize("via", ["straight", "browser"])
