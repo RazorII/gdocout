@@ -384,12 +384,15 @@ class _Run:
             parent, _, leaf = d.rpartition("/")
             home = f"{self.moved.get(parent, parent)}/{leaf}" if parent else leaf
             there, n = before.get(d, home), 2
+            if there.rpartition("/")[0] != home.rpartition("/")[0]:  # the folder around it has moved since
+                there = home
             blocked = self._there(there) or inventory.norm(there) in map(inventory.norm, self.moved.values())
             while blocked:
                 there, n = f"{home} ({n})", n + 1
                 blocked = os.path.lexists(self.dst / there) or inventory.norm(there) in used
             if there != d:
                 self.moved[d] = there
+                used.add(inventory.norm(there))
         self.state.set("moved", self.moved)
 
     def _move(self, e: Entry) -> None:
@@ -506,7 +509,7 @@ class _Run:
                 continue
             if st in RECHECK and e.status in (CONVERTED, *RECHECK) and not self.o.recheck:
                 continue
-            if f in wanted or (there and st in (NOT_ON_DISK, UNREADABLE, SOURCE_GONE)):  # those were due, too
+            if f in wanted or there:  # one that's there was passed over while a newer version was due: it doesn't stay old
                 e.extra[f] = self._again(x, mtime)
             elif not there:
                 del e.extra[f]

@@ -600,6 +600,19 @@ def test_a_program_that_keeps_the_time_does_not_hide_an_edit(lib):
 
 
 @every_route
+def test_an_edit_that_kept_the_time_and_the_size_stays(lib):
+    """Only for what 0.1.3 converted do size and time have to do."""
+    lib.run()
+    st = (lib.dest / lib.name).stat()
+    edit = b"x" * st.st_size
+    lib.edit(data=edit)
+    os.utime(lib.dest / lib.name, ns=(st.st_atime_ns, st.st_mtime_ns))
+    lib.new_version()
+    lib.run()
+    lib.expect(old=edit, new=2)
+
+
+@every_route
 def test_an_edit_with_the_originals_new_time_stays(lib):
     """Something changed the original and the copy within a second or two."""
     lib.run()
@@ -797,6 +810,38 @@ def test_a_folder_that_was_copied_and_is_a_file_now(lib):
     for _ in range(2):
         lib.run()
         assert lib.files() == {"Report.txt": 1, "Notes": EDIT, "Notes (2)/a.txt": b"a"}
+
+
+@pytest.mark.parametrize("first, then", [("Notes", "Notes (2)"), ("Notes/Deep", "Notes")], ids=["same-folder-again", "the-one-around-it"])
+def test_a_folder_that_has_to_move_again_takes_what_is_in_it_along(lib, first, then):
+    (lib.src / first).parent.mkdir(exist_ok=True)
+    (lib.src / first).write_bytes(b"in the way")
+    lib.run()
+    (lib.src / first).unlink()
+    (lib.src / "Notes/Deep").mkdir(parents=True)
+    (lib.src / "Notes/Deep/b.txt").write_bytes(b"b")
+    lib.run()
+    shutil.rmtree(lib.dest / then)
+    (lib.dest / then).write_bytes(EDIT)
+    for _ in range(3):
+        lib.run()
+        files = lib.files()
+        assert files[then] == EDIT and [data for name, data in files.items() if name.endswith("/b.txt")] == [b"b"]
+
+
+def test_folders_that_differ_only_in_case_get_different_places(tmp_path, fake_google):
+    """Two folders on a disk that tells them apart, and a copy on one that doesn't, where a file has their name."""
+    src, dst = tmp_path / "lib", tmp_path / "out"
+    src.mkdir()
+    dst.mkdir()
+    (dst / "Foo").write_bytes(EDIT)
+    r = run._Run(options(src, dst, fake_google), src, dst, run.State(dst / ".gdocout/state.db"))
+    r.dirs, places = ["Foo", "foo"], []
+    for _ in range(3):
+        r._move_folders([])
+        places.append([r.moved.get(d, d) for d in r.dirs])
+        assert len({inventory.norm(x) for x in places[-1]}) == 2
+    assert places[0] == places[1] == places[2]
 
 
 @pytest.mark.parametrize("lib", ["copied", "converted"], indirect=True)
@@ -1038,6 +1083,21 @@ def test_a_pdf_is_not_left_behind_when_the_word_file_is_fetched_again(lib, fetch
     (placeholder_then_fetched if fetched else placeholder)(lib)
     for _ in range(2):
         lib.run()
+        lib.expect(old=2)
+
+
+PASSED_OVER = [("extra", m) for m in (unreadable, placeholder, away, left_out, refused)]
+PASSED_OVER += [("browser extra", m) for m in (unreadable, placeholder, away, left_out, never_arrived)]
+
+
+@pytest.mark.parametrize("lib, mishap", PASSED_OVER, indirect=["lib"], ids=[f"{r}-{m.__name__}" for r, m in PASSED_OVER])
+def test_a_pdf_never_stays_older_than_the_word_file_beside_it(lib, mishap):
+    """The new version came while the original couldn't be had, and then a run asks for Word only."""
+    lib.run()
+    lib.new_version()
+    mishap(lib)
+    for _ in range(2):
+        lib.run(formats={"document": ["docx"]}, recheck=True)
         lib.expect(old=2)
 
 
