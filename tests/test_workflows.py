@@ -173,8 +173,13 @@ def test_ci_ok_passes_only_when_every_job_passed():
     script, = run_scripts(jobs(TEST.read_text(encoding="utf-8"))["ci-ok"])
     for results, passes in (("success", True), ("success success success", True), ("success failure success", False),
                             ("success success cancelled", False), ("skipped success", False), ("", False)):
-        p = subprocess.run([shutil.which("bash"), "-e", "-c", script], env={"RESULTS": results}, stdout=subprocess.DEVNULL)
-        assert (p.returncode == 0) is passes, results
+        for wheel in ("abc  gdocout.whl", ""):
+            p = subprocess.run([shutil.which("bash"), "-e", "-c", script], env={"RESULTS": results, "WHEEL": wheel},
+                               stdout=subprocess.PIPE, encoding="utf-8")
+            ok = passes and bool(wheel)
+            assert (p.returncode == 0) is ok, (results, wheel)
+            # scripts/release.sh reads this annotation from the check run ci-ok.
+            assert (f"::notice title=wheel::{wheel}\n" in p.stdout) is ok, p.stdout
 
 
 def test_ci_runs_the_suite_on_these_pythons():
@@ -202,13 +207,17 @@ def test_ci_builds_the_wheel_as_provenance_does():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the wheel job runs on macOS")
-def test_the_wheel_job_tells_release_sh_its_wheel(tmp_path: Path):
-    """scripts/release.sh reads the annotation titled wheel of the check run named wheel."""
+def test_the_wheel_job_passes_its_wheel_on(tmp_path: Path):
     script, = run_scripts(step(jobs(TEST.read_text(encoding="utf-8"))["wheel"], "Build the wheel and print its SHA-256"))
-    p = run_step(script, tmp_path, {"git": "echo commit", "uv": "echo 'abc  gdocout.whl'"})
-    assert p.returncode == 0 and "::notice title=wheel::abc  gdocout.whl\n" in p.stdout
-    p = run_step(script, tmp_path, {"uv": "exit 1"})
-    assert p.returncode != 0 and "::notice" not in p.stdout
+    out = tmp_path / "output"
+    p = run_step(script, tmp_path, {"git": "echo commit", "uv": "exit 1"}, GITHUB_OUTPUT=str(out))
+    assert p.returncode != 0 and not out.exists()
+    p = run_step(script, tmp_path, {"uv": "echo 'abc  gdocout.whl'"}, GITHUB_OUTPUT=str(out))
+    assert p.returncode == 0 and out.read_text(encoding="utf-8") == "built=abc  gdocout.whl\n", p.stdout
+    found = jobs(TEST.read_text(encoding="utf-8"))
+    assert "    outputs:\n      built: ${{ steps.wheel.outputs.built }}\n" in found["wheel"]
+    assert "        id: wheel\n" in step(found["wheel"], "Build the wheel and print its SHA-256")
+    assert "          WHEEL: ${{ needs.wheel.outputs.built }}\n" in found["ci-ok"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the python-org job runs on macOS")

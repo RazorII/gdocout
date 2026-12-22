@@ -182,7 +182,8 @@ def notes(source, sha, filled, version):
         die(f"couldn't read the release notes as UTF-8: {exc}")
     if MARK not in text:
         die(f"the release notes have no {MARK} for the wheel's SHA-256")
-    this = rf"(?<![0-9.]){re.escape(version)}(?!\.?[0-9])"
+    # Neither 9.9.9.1 nor 9.9.9-rc1 names 9.9.9; a full stop after it is fine.
+    this = rf"(?<![0-9.]){re.escape(version)}(?!\w|[.+-]\w)"
     if not re.search(this, text):
         die(f"the release notes don't name {version}: are they another release's?")
     if not re.search(r"\w", re.sub(rf"v?{this}", "", text.replace(MARK, ""))):
@@ -236,43 +237,36 @@ def ci_done(path, err, rc, head):
         die(f"test.yml is still running on {head} ({', '.join(going)}): wait for it, then run this again")
 
 
-def newest(path, err, rc, head, name):
-    """GitHub Actions' newest check run of that name on the commit; it has to have passed. Any app may put a check
-    run of any name on a commit, so another app's doesn't count."""
+def ci_ok(path, err, rc, head):
+    """GitHub Actions' newest check run named ci-ok on the commit passed; prints its id. Any app may put a check run
+    of any name on a commit, so another app's doesn't count."""
     answer = gh_answer(path, err, rc, f"the check runs of {head}")
     if answer is None:
         die(f"GitHub has no commit {head}: push it to a branch and wait for ci-ok")
     runs = answer.get("check_runs") if isinstance(answer, dict) else None
     if not isinstance(runs, list):
         die(f"couldn't read the check runs of {head}: GitHub's answer has no check_runs list")
-    mine = [r for r in runs if isinstance(r, dict) and r.get("name") == name and r.get("head_sha") == head
+    mine = [r for r in runs if isinstance(r, dict) and r.get("name") == "ci-ok" and r.get("head_sha") == head
             and isinstance(r.get("app"), dict) and r["app"].get("slug") == "github-actions"]
     if not mine:
-        die(f"no {name} check run by GitHub Actions on {head} yet: push it to a branch and wait for ci-ok")
+        die(f"no ci-ok check run by GitHub Actions on {head} yet: push it to a branch and wait for ci-ok")
     latest = max(mine, key=lambda r: r.get("id") if isinstance(r.get("id"), int) else -1)
     if latest.get("status") != "completed":
-        die(f"{name} on {head} hasn't finished ({latest.get('status')}): wait for ci-ok")
+        die(f"ci-ok on {head} hasn't finished ({latest.get('status')}): wait for ci-ok")
     if latest.get("conclusion") != "success":
-        die(f"{name} on {head} concluded {latest.get('conclusion')}: fix it, push and wait for ci-ok")
-    return latest
-
-
-def ci_ok(path, err, rc, head):
-    newest(path, err, rc, head, "ci-ok")
-
-
-def ci_wheel(path, err, rc, head):
-    """Prints the id of the wheel job's check run, which carries the SHA-256 of CI's wheel."""
-    print(newest(path, err, rc, head, "wheel").get("id"))
+        die(f"ci-ok on {head} concluded {latest.get('conclusion')}: fix it, push and wait for ci-ok")
+    print(latest.get("id"))
 
 
 def same_wheel(path, err, rc, sha, name):
-    """CI's wheel job built the same bytes: its annotation titled wheel says what tools/build_wheel.py printed."""
-    answer = gh_answer(path, err, rc, "the annotations of CI's wheel job")
-    said = [str(a.get("message")).split() for a in answer if isinstance(a, dict) and a.get("title") == "wheel"
+    """CI's wheel job built the same bytes: ci-ok's annotation titled wheel says what tools/build_wheel.py printed
+    there. A job left out of "Re-run failed jobs" gets a new check run without its annotations; ci-ok always runs."""
+    answer = gh_answer(path, err, rc, "ci-ok's annotations")
+    said = [str(a.get("message") or "").split() for a in answer if isinstance(a, dict) and a.get("title") == "wheel"
             ] if isinstance(answer, list) else []
+    said = [words for words in said if words]
     if len(said) != 1:
-        die(f"CI's wheel job has {len(said)} annotations titled wheel, expected one with the wheel's SHA-256")
+        die(f"ci-ok has {len(said)} annotations titled wheel, expected one with the wheel's SHA-256")
     if said[0] != [sha, name]:
         die(f"CI built another wheel from this commit: {' '.join(said[0])}, here it's {sha}  {name}. provenance.yml "
             "would refuse it after the release: compare the Python and zlib versions")
@@ -347,7 +341,7 @@ def check(path, tag, sha, name, mode):
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:]
     {"no-skips": no_skips, "wheel": wheel, "notes": notes, "immutable": immutable, "ci-done": ci_done, "ci-ok": ci_ok,
-     "ci-wheel": ci_wheel, "same-wheel": same_wheel, "state": state, "check": check}[cmd](*args)
+     "same-wheel": same_wheel, "state": state, "check": check}[cmd](*args)
 PY
 helper() { "$py" "$work/helper.py" "$@"; }
 
@@ -390,21 +384,18 @@ gh api "repos/$slug/actions/workflows/test.yml/runs?head_sha=$head_sha&per_page=
 helper ci-done "$work/runs.json" "$work/runs.err" "$rc" "$head_sha"
 rc=0
 gh api "repos/$slug/commits/$head_sha/check-runs?check_name=ci-ok&per_page=100" > "$work/checks.json" 2> "$work/checks.err" || rc=$?
-helper ci-ok "$work/checks.json" "$work/checks.err" "$rc" "$head_sha"
+ci_run="$(helper ci-ok "$work/checks.json" "$work/checks.err" "$rc" "$head_sha")"
 rc=0
-gh api "repos/$slug/commits/$head_sha/check-runs?check_name=wheel&per_page=100" > "$work/wheels.json" 2> "$work/wheels.err" || rc=$?
-wheel_run="$(helper ci-wheel "$work/wheels.json" "$work/wheels.err" "$rc" "$head_sha")"
-rc=0
-gh api "repos/$slug/check-runs/$wheel_run/annotations" > "$work/said.json" 2> "$work/said.err" || rc=$?
+gh api "repos/$slug/check-runs/$ci_run/annotations" > "$work/said.json" 2> "$work/said.err" || rc=$?
 helper same-wheel "$work/said.json" "$work/said.err" "$rc" "$sha" "$name"
 
 # The tag. A rerun after a failed push finds its own annotated tag already on the commit and pushes it
-# again. A tag anywhere else, a lightweight one or one with another message stops here, and git tag -a never
-# replaces one.
+# again. A tag anywhere else, a lightweight one, a tag of another tag (whose message would be published too) or one
+# with another message stops here, and git tag -a never replaces one.
 unmoved "right before the tag"
 tag_type="$(git cat-file -t "refs/tags/$tag" 2>/dev/null || true)"
 if [ -n "$tag_type" ]; then
-  if [ "$tag_type" != tag ] || [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$head_sha" ]; then
+  if [ "$tag_type" != tag ] || [ "$(git for-each-ref --format='%(object)' "refs/tags/$tag")" != "$head_sha" ]; then
     echo "fatal: tag '$tag' already exists and isn't this release's annotated tag on $head_sha; it is never replaced" >&2
     exit 1
   fi

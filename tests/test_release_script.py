@@ -36,8 +36,8 @@ case "$name $*" in $WHEN) if [ ! -e "$LOG.done" ]; then : > "$LOG.done"; PATH=$R
 """
 FAKE_GIT = MOMENT + r"""
 case "$*" in
-  "remote get-url"*"--push"*) echo "$PUSH_URL"; exit ;;
-  "remote get-url"*) echo "$FETCH_URL"; exit ;;
+  "remote get-url"*"--push"*) [ -z "$PUSH_URL" ] || { echo "$PUSH_URL"; exit; } ;;
+  "remote get-url"*) [ -z "$FETCH_URL" ] || { echo "$FETCH_URL"; exit; } ;;
   *" push "*) echo "git $*" >> "$LOG" ;;
 esac
 PATH=$REAL_PATH
@@ -90,10 +90,10 @@ if args[0] == "api":
         answer = on(hub["runs"], sha)
         answer = answer if isinstance(answer, str) else {"workflow_runs": answer}
     elif what.startswith("commits/"):
-        answer = on(hub["wheels" if "check_name=wheel&" in what else "checks"], sha)
+        answer = on(hub["checks"], sha)
         answer = answer if isinstance(answer, str) else {"check_runs": answer}
     elif what.startswith("check-runs/"):
-        answer = hub["said"] if what == "check-runs/31/annotations" else "gh: another check run"
+        answer = hub["said"][what.split("/")[1]]
     elif what.startswith("releases?"):
         answer = hub["releases"]
     else:
@@ -135,8 +135,8 @@ def ran(name="ci-ok", status="completed", conclusion="success", head="HEAD", id=
     return {"id": id, "name": name, "status": status, "conclusion": conclusion, "head_sha": head, "app": {"slug": app}}
 
 
-GREEN = dict(immutable={"enabled": True}, runs=[ran("test")], checks=[ran()], wheels=[ran("wheel", id=31)],
-             said=[{"title": "", "message": "x"}, {"title": "wheel", "message": f"{SHA}  {WHEEL}"}],
+GREEN = dict(immutable={"enabled": True}, runs=[ran("test")], checks=[ran()],
+             said={"1": [{"title": "", "message": "x"}, {"title": "wheel", "message": f"{SHA}  {WHEEL}"}]},
              releases=[], publishes=True)
 
 
@@ -223,7 +223,7 @@ class Release:
         return self.log.read_text(encoding="utf-8").splitlines()
 
     def on_github(self) -> dict:
-        refs = [ln.split() for ln in self.git("ls-remote", "origin").splitlines()]
+        refs = [ln.split() for ln in self.git("ls-remote", str(self.github)).splitlines()]
         return {name: sha for sha, name in refs if name.startswith("refs/")}
 
 
@@ -277,8 +277,7 @@ def test_a_release_runs_its_gates_in_order(after: tuple):
              "python helper.py wheel", "python helper.py notes", f"scan --strict {WHEEL} release-notes.md 3",
              "gh api repos/RazorII/gdocout/actions/workflows/test.yml/runs?head_sha=HEAD&per_page=100",
              "python helper.py ci-done", f"{checks}ci-ok&per_page=100", "python helper.py ci-ok",
-             f"{checks}wheel&per_page=100", "python helper.py ci-wheel",
-             "gh api repos/RazorII/gdocout/check-runs/31/annotations", "python helper.py same-wheel",
+             "gh api repos/RazorII/gdocout/check-runs/1/annotations", "python helper.py same-wheel",
              f"git -c push.followTags=false push --atomic origin {head}:refs/heads/main refs/tags/v9.9.9",
              "gh api repos/RazorII/gdocout/releases?per_page=100"]
     assert [s[:len(o)] for s, o in zip(steps, order)] == order, steps
@@ -337,9 +336,9 @@ HUB = {
     "ci-ok green, then red": (dict(checks=[ran(id=5), ran(id=9, conclusion="failure"), ran(id=4)]), "concluded failure"),
     "commit not on GitHub": (dict(checks="gh: Not Found (HTTP 404)"), "GitHub has no commit"),
     "checks unreadable": (dict(checks="gh: Bad gateway (HTTP 502)"), "couldn't read the check runs"),
-    "no wheel job": (dict(wheels=[]), "no wheel check run"),
-    "CI's wheel unknown": (dict(said=[{"title": "", "message": f"{SHA}  {WHEEL}"}]), "has 0 annotations titled wheel"),
-    "CI built another wheel": (dict(said=[{"title": "wheel", "message": f"{'0' * 64}  {WHEEL}"}]), "CI built another wheel"),
+    "CI's wheel unknown": (dict(said={"1": [{"title": "", "message": f"{SHA}  {WHEEL}"}]}), "has 0 annotations titled wheel"),
+    "CI's wheel empty": (dict(said={"1": [{"title": "wheel", "message": ""}]}), "has 0 annotations titled wheel"),
+    "CI built another wheel": (dict(said={"1": [{"title": "wheel", "message": f"{'0' * 64}  {WHEEL}"}]}), "CI built another wheel"),
 }
 
 
@@ -395,6 +394,15 @@ def test_an_origin_that_isnt_the_repo_on_github_stops_it(release: Release, urls:
     release.refused("origin must be GitHub's RazorII/gdocout", **urls)
 
 
+def test_a_second_push_address_in_gits_settings_stops_it(release: Release):
+    """git's own answer here, not the wrapper's: it leaves out all but the first address unless it's asked for all.
+    git ls-remote, the next step, fails, so nothing asks GitHub if the script goes on."""
+    for args in (("remote.origin.url", ORIGIN), ("remote.origin.pushurl", ORIGIN), ("--add", "remote.origin.pushurl", "../github.git")):
+        release.git("config", *args)
+    release.at("git ls-remote*", "exit 1")
+    release.refused("origin must be GitHub's RazorII/gdocout", FETCH_URL="", PUSH_URL="")
+
+
 @pytest.mark.parametrize("who", ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"])
 def test_someone_elses_commit_stops_it(release: Release, who: str):
     release.git("commit", "-q", "--allow-empty", "-m", "x", **{who: "someone"})
@@ -435,8 +443,9 @@ def test_another_version_than_the_codes_stops_it(release: Release):
     (b"9.9.9: nothing to fill in, <wheel>\n", "have no"), ("9.9.9: <…> and <…>\n".encode("utf-8"), "still have a"),
     (b"9.9.9: <...>\n", "have no"), (b"9.9.9 \xff <\xe2\x80\xa6>\n", "as UTF-8"),
     ("gdocout 9.9.8, not 19.9.9 or 9.9.9.1: <…>\n".encode("utf-8"), "don't name 9.9.9"),
-    ("v9.9.9\n\n<…>\n".encode("utf-8"), "say nothing but"),
-], ids=["no mark", "two marks", "three dots", "not UTF-8", "another version", "nothing said"])
+    ("gdocout 9.9.9-rc1, 9.9.9rc1, 9.9.9.dev1 and 9.9.9+x: <…>\n".encode("utf-8"), "don't name 9.9.9"),
+    ("v9.9.9.\n\n<…>\n".encode("utf-8"), "say nothing but"),
+], ids=["no mark", "two marks", "three dots", "not UTF-8", "another version", "a pre-release", "nothing said"])
 def test_release_notes_that_cant_be_filled_in_stop_it(release: Release, notes: bytes, says: str):
     release.notes.write_bytes(notes)
     release.refused(says)
@@ -469,11 +478,20 @@ def test_a_wrong_command_line_runs_nothing(release: Release, args: tuple, env: d
     (("-a", "v9.9.9", "-m", "gdocout 9.9.9", "-m", "some private words"), "with another message"),
 ], ids=["another commit", "lightweight", "another message", "more message"])
 def test_a_tag_that_isnt_this_releases_is_never_pushed(release: Release, tag: tuple, says: str):
-    """It gets that far although ci-ok was red once on this commit: the newest run counts."""
-    release.set(checks=[ran(id=4, conclusion="failure"), ran(id=9)])
+    """It gets that far although ci-ok was red once on this commit: the newest run counts, and its annotation."""
+    release.set(checks=[ran(id=4, conclusion="failure"), ran(id=9)], said={"4": [], "9": GREEN["said"]["1"]})
     release.git("tag", *tag)
     r = release.release()
     assert r.returncode != 0 and says in r.stdout, r.stdout
+    assert list(release.on_github()) == ["refs/heads/main"]
+
+
+def test_a_tag_of_another_tag_is_never_pushed(release: Release):
+    """The inner tag's own message would be published with it."""
+    release.git("tag", "-a", "inner", "-m", "some private words")
+    release.git("tag", "-a", "v9.9.9", "-m", "gdocout 9.9.9", "inner")
+    r = release.release()
+    assert r.returncode != 0 and "it is never replaced" in r.stdout, r.stdout
     assert list(release.on_github()) == ["refs/heads/main"]
 
 

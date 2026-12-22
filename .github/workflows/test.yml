@@ -83,6 +83,8 @@ jobs:
   wheel:
     runs-on: macos-15
     timeout-minutes: 15
+    outputs:
+      built: ${{ steps.wheel.outputs.built }}
     defaults:
       run:
         shell: bash
@@ -100,12 +102,12 @@ jobs:
         run: |
           uv run --no-project python -c 'import sys, zlib; print("Python", sys.version); print("zlib", zlib.ZLIB_RUNTIME_VERSION)'
       - name: Build the wheel and print its SHA-256
+        id: wheel
         run: |
           git log -1 --format='commit %H'
           built="$(uv run --no-project python tools/build_wheel.py)"
           echo "$built"
-          # An annotation on this job's check run, which scripts/release.sh reads and compares with its own wheel.
-          echo "::notice title=wheel::$built"
+          echo "built=$built" >> "$GITHUB_OUTPUT"      # ci-ok passes it on to scripts/release.sh
 
   python-org:
     runs-on: macos-15
@@ -186,9 +188,15 @@ jobs:
       - name: Every job passed
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          WHEEL: ${{ needs.wheel.outputs.built }}
         run: |
           echo "results: $RESULTS"
           [ -n "$RESULTS" ] || exit 1
           for result in $RESULTS; do
             [ "$result" = success ] || exit 1
           done
+          [ -n "$WHEEL" ] || { echo "::error::the wheel job passed on no SHA-256"; exit 1; }
+          # An annotation on this job's check run: scripts/release.sh compares it with its own wheel. This job writes
+          # it because it's in every rerun; a job that "Re-run failed jobs" leaves out keeps its output, but its new
+          # check run has no annotations.
+          echo "::notice title=wheel::$WHEEL"
