@@ -7,12 +7,14 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import __version__, browser, fetch, google, inventory, report, run, validate
 from .inventory import REPORT_NAME, STATE_DIR
-from .model import CONVERTED, LABELS, Entry
+from .model import CONVERTED, FAILED, LABELS, RECHECK, Entry
+from .pacing import THROTTLE, TRANSIENT
 from .selection import Selection, parse_types, read_list
 from .state import State
 
@@ -73,7 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--no-links", action="store_true", help="don't leave a link page where a Google file couldn't be saved")
     c.add_argument("--fetch-placeholders", action="store_true", help="ask Google Drive to download files that are only placeholders on this computer (Drive must be running and signed in)")
     c.add_argument("--browser", nargs="?", const="default", choices=["default", *browser.BROWSERS], help="for files that aren't shared by link: download them through your web browser, signed in to Google with an account that can open them (recommended: the account Google Drive uses). Optionally name the browser")
-    c.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found automatically)")
+    c.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave when you name them; otherwise Downloads in your home folder)")
     c.add_argument("--max-workers", type=int, default=8, metavar="N", help="most downloads at once (default 8; gdocout starts lower and works up)")
     c.add_argument("--json", action="store_true", help="print the summary as JSON")
 
@@ -88,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     ln.add_argument("--pdf", choices=["also", "only"], help="also save a PDF, or only a PDF")
     ln.add_argument("--browser", nargs="?", const="default", choices=["default", *browser.BROWSERS], help="for files that aren't shared by link: download them through your web browser, signed in to Google with an account that can open them (recommended: the account Google Drive uses). Optionally name the browser")
     ln.add_argument("--account", metavar="EMAIL", default="", help="with --browser: the Google account in the browser that can open the files")
-    ln.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found automatically)")
+    ln.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave when you name them; otherwise Downloads in your home folder)")
     ln.add_argument("--json", action="store_true")
 
     g = sub.add_parser("gui", help="open a window in your web browser with every option")
@@ -299,7 +301,7 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
         for fmt in inventory.wanted_formats(kind, formats):
             tmp_name = f"{gid}.{fmt}"
             e = Entry(rel=tmp_name, kind=kn, ext="", gid=gid, key=key, fmt=fmt)
-            out = fetch.export(http, e, dest / (tmp_name + ".download"))
+            out = _export_patiently(http, e, dest / (tmp_name + ".download"))
             if out.status == CONVERTED:
                 final = _free_name(dest, out.filename or tmp_name, fmt)
                 (dest / (tmp_name + ".download")).replace(final)
@@ -314,11 +316,32 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
                 why = str(got.get("note"))
                 out.note += f" {why}" if why.startswith(browser.UNFIT) else f" Your browser couldn't download it either: {why}"
             out_list.append({"url": url, "status": out.status or "failed", "format": fmt, "note": out.note})
-            break  # a refusal applies to every format
+            if out.status in RECHECK:
+                break  # a refusal applies to every format; anything else may not
         if out_list and (kind_name or out_list[0]["status"] != "not_found"):
             return out_list
         last = out_list
     return last
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _export_patiently(http: fetch.Http, e: Entry, dest: Path) -> fetch.Outcome:
+    """Up to three tries when Google asks to slow down or an answer doesn't come through."""
+    waits = [2.0, 8.0]
+    while True:
+        out = fetch.export(http, e, dest)
+        if out.signal not in (THROTTLE, TRANSIENT):
+            return out
+        if not waits:
+            break
+        wait = waits.pop(0)
+        _pause(wait if out.retry_after is None else min(30.0, out.retry_after))
+    if out.signal == THROTTLE:
+        return fetch.Outcome(out.signal, FAILED, note="Google asked to slow down. Wait a few minutes and run the same command again.")
+    return fetch.Outcome(out.signal, FAILED, note=f"gave up after 3 tries: {out.note}")
 
 
 def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=frozenset()) -> Dict[str, object]:

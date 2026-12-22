@@ -25,7 +25,7 @@ def link(tmp_path, fake_google, monkeypatch, capsys):
         return results
 
     run_link.pauses, run_link.dest = [], tmp_path / "Saved"
-    monkeypatch.setattr(cli, "_pause", run_link.pauses.append, raising=False)
+    monkeypatch.setattr(cli, "_pause", run_link.pauses.append)
     return run_link
 
 
@@ -77,3 +77,75 @@ def test_another_links_file_and_another_sites_are_not_taken(link, arrivals):
     assert "Something arrived, but gdocout can't tell whether it's this document." in r["note"] and "Two.docx" in r["note"]
     assert "couldn't download" not in r["note"]
     assert len(list(arrivals["folder"].iterdir())) == 2 and ADDRESS_KEY not in link.out
+
+
+def test_slowed_down_once_then_fine(link, fake_google):
+    fake_google.throttle_next = 1
+    [r] = link("okdoc1aaaaaa", code=0)
+    assert r["status"] == "converted" and link.pauses == [2]
+
+
+def test_slowed_down_for_good_is_said_in_plain_words(link, fake_google):
+    fake_google.always_429 = True
+    [r] = link("okdoc1aaaaaa", code=1)
+    assert r["status"] == "failed" and link.pauses == [2, 8] and len(fake_google.hits) == 3
+    assert r["note"] == "Google asked to slow down. Wait a few minutes and run the same command again."
+    assert not list(link.dest.iterdir())
+
+
+@pytest.mark.parametrize("says, waits", [(5, 5), (0, 0), (600, 30)])
+def test_google_says_how_long_to_wait(link, fake_google, monkeypatch, says, waits):
+    monkeypatch.setattr(fetch, "_retry_after", lambda header: float(says))
+    fake_google.throttle_next = 1
+    link("okdoc1aaaaaa", code=0)
+    assert link.pauses == [waits]
+
+
+def answer_first(fake, code, times=1):
+    """The first answers are this code; then the fake Google goes on as usual."""
+    real, left = fake.answer, [times]
+
+    def answer(path):
+        if left[0] > 0:
+            left[0] -= 1
+            fake.hits.append(path)
+            return code, "text/html", b"<html><title>Not now</title></html>"
+        if "format=pdf" in path:
+            return 200, "application/pdf", b"%PDF-1.4\n%%EOF\n"
+        return real(path)
+
+    fake.answer = answer
+
+
+def test_a_503_is_tried_again(link, fake_google):
+    answer_first(fake_google, 503)
+    [r] = link("okdoc1aaaaaa", code=0)
+    assert r["status"] == "converted" and link.pauses == [2]
+
+
+def test_a_503_for_good_gives_up_after_three_tries(link, fake_google):
+    answer_first(fake_google, 503, times=99)
+    [r] = link("okdoc1aaaaaa", code=1)
+    assert r["status"] == "failed" and r["note"] == "gave up after 3 tries: Google answered 503" and link.pauses == [2, 8]
+
+
+def test_a_403_on_the_first_format_still_tries_the_second(link, fake_google):
+    answer_first(fake_google, 403)
+    r = link("okdoc1aaaaaa", args=["--format", "docx,pdf"], code=1)
+    assert [(x["format"], x["status"]) for x in r] == [("docx", "failed"), ("pdf", "converted")]
+    assert "403" in r[0]["note"] and link.pauses == []
+
+
+def test_a_sign_in_on_the_first_format_skips_the_second(link, fake_google):
+    r = link("private1aaaa", args=["--format", "docx,pdf"], code=1)
+    assert [(x["format"], x["status"]) for x in r] == [("docx", "not_shared")]
+    assert not [h for h in fake_google.hits if "pdf" in h]
+
+
+@pytest.mark.parametrize("command", ["copy", "link"])
+def test_the_help_says_when_the_downloads_folder_is_found(command, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "1000")
+    with pytest.raises(SystemExit):
+        cli.main([command, "--help"])
+    assert ("where that browser saves downloads (found by itself for Chrome, Edge and Brave when you name them; "
+            "otherwise Downloads in your home folder)") in capsys.readouterr().out
