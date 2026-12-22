@@ -59,11 +59,30 @@ def open_url(url: str, browser: str = "default", background: bool = False) -> No
     elif os.name == "nt":
         if not cmd:
             raise BrowserError(f"{browser} isn't available on Windows")
-        subprocess.run(["cmd", "/c", "start", "", cmd, url], check=False)
+        _open_on_windows(app, cmd, url)
     else:
         if not cmd:
             raise BrowserError(f"{browser} isn't available here")
         subprocess.Popen([cmd, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _open_on_windows(app: str, program: str, url: str) -> None:
+    """Give a link to a program on Windows, without a command line in between (cmd ends a command at "&")."""
+    if not url.lower().startswith("https://") or any(c in "\"'" or c.isspace() or not c.isprintable() for c in url):
+        raise BrowserError("this link can't be handed to a browser safely")
+    if _shell_execute(program, url) <= 32:  # Windows' own way to say it didn't work
+        raise BrowserError(f"{app} isn't installed or couldn't open")
+
+
+def _shell_execute(program: str, argument: str) -> int:
+    """Windows' ShellExecuteW: finds an installed program by its short name and starts it with one argument."""
+    import ctypes
+    from ctypes import wintypes
+
+    call = ctypes.WinDLL("shell32").ShellExecuteW
+    call.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int]
+    call.restype = ctypes.c_void_p  # a handle by name, a number in fact
+    return call(None, "open", program, argument, None, 1) or 0  # 1: an ordinary window
 
 
 def _chrome_family_dir(browser: str) -> Optional[Path]:
