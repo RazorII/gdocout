@@ -338,28 +338,40 @@ class Library:
         self.res = run.copy_library(options(self.src, self.dest, self.fake, **kw))
         return self.res.summary
 
-    def killed(self, **kw):
-        """A run that's killed at the worst moment: every file is in place, and the record knows about none of them."""
-        real, db = run._Run._mirror_folders, self.dest / ".gdocout/state.db"
+    def killed(self, after_pages=False, before_beside=False, **kw):
+        """A run that's killed right after it put its last file in place, or wrote its last link page, or just before
+        it puts a file beside an edited one: the record holds what was saved until then."""
+        replace, unhide, db = os.replace, fetch.unhide, self.dest / ".gdocout/state.db"
         kept = {}
 
-        def keep(this):
-            kept["db"] = "\n".join(this.state.db.iterdump())
-            real(this)
+        def look():
+            con = sqlite3.connect(str(db))  # another connection sees only what's really saved
+            kept["db"] = "\n".join(con.iterdump())
+            con.close()
 
-        self.mp.setattr(run._Run, "_mirror_folders", keep)
-        self.run(**kw)
-        self.mp.setattr(run._Run, "_mirror_folders", real)
+        def put(a, b):
+            stop = before_beside and os.path.basename(b) == self.beside()
+            if not stop:
+                replace(a, b)
+            if str(a).endswith(fetch.PARTIAL) and not after_pages:
+                look()
+            if stop:
+                raise OSError("killed here")
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(os, "replace", put)
+            mp.setattr(fetch, "unhide", lambda p: (unhide(p), p.name.endswith("link).html") and after_pages and look()))
+            self.run(**kw)
         for p in db.parent.glob("state.db*"):
             p.unlink()
         con = sqlite3.connect(str(db))
         con.executescript(kept["db"])
         con.close()
 
-    def edit(self, name=None, data=EDIT):
+    def edit(self, name=None, data=EDIT, time=1_750_000_000):
         path = self.dest / (name or self.name)
         path.write_bytes(data)
-        os.utime(path, (1_750_000_000, 1_750_000_000))
+        os.utime(path, (time, time))
 
     def beside(self, n=2):
         base, ext = os.path.splitext(self.name)
@@ -588,11 +600,131 @@ def test_a_program_that_keeps_the_time_does_not_hide_an_edit(lib):
 
 
 @every_route
-def test_a_file_of_the_users_own_under_a_name_gdocout_needs(lib):
+def test_an_edit_with_the_originals_new_time_stays(lib):
+    """Something changed the original and the copy within a second or two."""
+    lib.run()
+    lib.new_version()
+    lib.edit(time=lib.time + 1)
+    for _ in range(2):
+        assert lib.run()["attention"]["edited_copies"]["count"] == 1
+        lib.expect(old=EDIT, new=2)
+
+
+@every_route
+def test_an_edit_that_kept_the_time_stays_when_the_original_changes_at_once(lib):
+    lib.run()
+    old = int((lib.dest / lib.name).stat().st_mtime)
+    lib.edit(time=old)
+    lib.new_version()
+    os.utime(lib.src / lib.rel, (old + 1, old + 1))
+    lib.run()
+    lib.expect(old=EDIT, new=2)
+
+
+@every_route
+def test_an_edit_that_kept_the_time_survives_after_a_killed_run(lib):
+    lib.killed()  # the very first run
+    lib.edit(time=lib.time)
+    for _ in range(2):
+        lib.run()
+        lib.expect(old=EDIT, new=1)
+
+
+@every_route
+def test_killed_runs_do_not_pile_up_files(lib):
+    lib.run()
+    lib.edit()
+    for _ in range(3):
+        lib.new_version()
+        lib.killed()
+        lib.expect(old=EDIT, new=lib.version)
+    lib.run()
+    lib.expect(old=EDIT, new=4)
+    assert lib.row()["note"].count("stays as it is") == 1
+
+
+@every_route
+def test_a_run_stopped_just_before_a_file_is_put_in_place(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    lib.killed(before_beside=True)
+    assert lib.files()[lib.name] == EDIT and lib.beside() not in lib.files()
+    for p in lib.dl.iterdir():  # a browser would call the next download "Report (1)"
+        p.unlink()
+    for _ in range(2):
+        lib.run()
+        lib.expect(old=EDIT, new=2)
+
+
+@every_route
+@pytest.mark.parametrize("when", ["read", "noted"])
+def test_a_file_the_user_saves_while_gdocout_looks_at_it_stays(lib, when):
+    """Between the look at the file and the moment it would be replaced."""
+    lib.run()
+    lib.new_version()
+    look, commit, path, looked = run._is_ours, run.State.commit, (lib.dest / lib.name).resolve(), []
+
+    def save():
+        if looked:
+            looked.clear()
+            lib.edit()
+
+    def is_ours(p, *a):
+        got = look(p, *a)
+        if p == path:
+            looked.append(p)
+            if when == "read":
+                save()
+        return got
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(run, "_is_ours", is_ours)
+        if when == "noted":
+            mp.setattr(run.State, "commit", lambda self: (save(), commit(self))[1])
+        lib.run()
+    lib.expect(old=EDIT, new=2)
+    lib.run()
+    lib.expect(old=EDIT, new=2)
+
+
+@every_route
+def test_the_new_version_moved_over_the_edit_is_gdocouts_again(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    lib.run()
+    (lib.dest / lib.beside()).replace(lib.dest / lib.name)  # the user takes the new version
+    asked = len(lib.fake.hits)
+    s = lib.run()
+    lib.expect(old=2)
+    assert len(lib.fake.hits) == asked and "edited_copies" not in s["attention"] and "stays as it is" not in lib.row()["note"]
+    assert not lib.row()["renamed"]
+    lib.new_version()
+    lib.run()
+    lib.expect(old=3)
+
+
+@every_route
+def test_the_new_version_moved_over_the_edit_just_before_the_next_one(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    lib.run()
+    (lib.dest / lib.beside()).replace(lib.dest / lib.name)
+    lib.new_version()
+    s = lib.run()
+    lib.expect(old=3)
+    assert "edited_copies" not in s["attention"]
+
+
+@every_route
+@pytest.mark.parametrize("at_once", [False, True], ids=["any-time", "the-originals-time"])
+def test_a_file_of_the_users_own_under_a_name_gdocout_needs(lib, at_once):
     held = lib.src.parent / "held"
     (lib.src / lib.rel).rename(held)
     lib.run()
-    lib.edit()  # nothing was ever copied to this name
+    lib.edit(time=lib.time if at_once else 1_750_000_000)  # nothing was ever copied to this name
     held.rename(lib.src / lib.rel)
     for _ in range(2):
         assert lib.run()["attention"]["edited_copies"]["examples"] == [lib.name]
@@ -612,6 +744,10 @@ def test_an_edited_copy_survives_an_ordinary_file_that_later_needs_its_name(lib)
         assert s["attention"]["edited_copies"]["count"] == 2
 
 
+FOLDER_HERE = "A folder already has this name, so the file is beside it: {}."
+FOLDER_MOVED = "The name of a folder was already taken in the copy, so this file is in {}."
+
+
 def test_a_folder_in_the_way_is_left_alone(lib):
     lib.run()
     (lib.dest / lib.name).unlink()
@@ -619,6 +755,64 @@ def test_a_folder_in_the_way_is_left_alone(lib):
     (lib.dest / lib.name / "inside.txt").write_bytes(EDIT)
     lib.run()
     assert lib.files() == {"Report.txt/inside.txt": EDIT, "Report (2).txt": 1}
+    assert lib.row()["note"] == FOLDER_HERE.format("Report (2).txt")
+
+
+@pytest.mark.parametrize("whose", ["the user's", "gdocout's"])
+def test_a_file_where_a_folder_is_needed(lib, whose):
+    """Either the user's own, or the copy of an original that has become a folder since."""
+    if whose == "gdocout's":
+        (lib.src / "Notes").write_bytes(b"in the way")
+    lib.run()
+    if whose == "gdocout's":
+        (lib.src / "Notes").unlink()
+    (lib.dest / "Notes").write_bytes(b"in the way")
+    (lib.src / "Notes/Deep").mkdir(parents=True)
+    (lib.src / "Notes/a.txt").write_bytes(b"a")
+    (lib.src / "Notes/Deep/b.txt").write_bytes(b"b")
+    stub(lib.src / "Notes/Secret.gdoc", "private1aaaa")
+    want = {"Report.txt": 1, "Notes": b"in the way", "Notes (2)/a.txt": b"a", "Notes (2)/Deep/b.txt": b"b"}
+    for _ in range(2):
+        lib.run()
+        assert lib.res.code == run.EXIT_OK and lib.files() == want
+        assert lib.row("Notes/Deep/b.txt")["note"] == FOLDER_MOVED.format("Notes (2)/Deep")
+        assert (lib.dest / "Notes (2)/Secret (Google Docs link).html").exists()
+    # it keeps that name, also for what comes later, and when a folder of that name comes along
+    (lib.src / "Notes/c.txt").write_bytes(b"c")
+    (lib.src / "Notes (2)").mkdir()
+    (lib.src / "Notes (2)/a.txt").write_bytes(b"another a")
+    (lib.dest / "Notes").unlink()
+    del want["Notes"]
+    for _ in range(2):
+        lib.run()
+        assert lib.files() == {**want, "Notes (2)/c.txt": b"c", "Notes (2) (2)/a.txt": b"another a"}
+
+
+def test_a_folder_that_was_copied_and_is_a_file_now(lib):
+    (lib.src / "Notes").mkdir()
+    (lib.src / "Notes/a.txt").write_bytes(b"a")
+    lib.run()
+    shutil.rmtree(lib.dest / "Notes")
+    (lib.dest / "Notes").write_bytes(EDIT)
+    for _ in range(2):
+        lib.run()
+        assert lib.files() == {"Report.txt": 1, "Notes": EDIT, "Notes (2)/a.txt": b"a"}
+
+
+@pytest.mark.parametrize("lib", ["copied", "converted"], indirect=True)
+def test_a_name_from_a_moved_folder_is_not_given_twice(lib):
+    """Google file and ordinary file of one name, the second one new, in a folder that has another name in the copy."""
+    (lib.src / "Notes").mkdir()
+    stub(lib.src / "Notes/Plan.gdoc", "okdoc2aaaaaa")
+    lib.dest.mkdir()
+    (lib.dest / ".gdocout").mkdir()
+    sqlite3.connect(str(lib.dest / ".gdocout/state.db")).close()  # a copy that was begun
+    (lib.dest / "Notes").write_bytes(EDIT)
+    lib.run()
+    (lib.src / "Notes/Plan.docx").write_bytes(b"an ordinary Word file")
+    lib.run()
+    got = {k: v for k, v in lib.files().items() if k.startswith("Notes (2)/")}
+    assert got == {"Notes (2)/Plan.docx": 1, "Notes (2)/Plan (2).docx": b"an ordinary Word file"}
 
 
 def test_a_new_name_is_never_one_another_file_owns(lib):
@@ -737,14 +931,14 @@ def test_unedited_files_of_013_are_replaced_in_place(from_013, fake_google, seco
     assert all((dest / n).read_bytes() != data for n, data in old.items())
 
 
-@pytest.mark.parametrize("how", ["other size", "same size", "same time"])
+@pytest.mark.parametrize("how", ["other size", "same size", "same time", "the original's new time"])
 def test_edited_files_of_013_stay(from_013, fake_google, how):
     """Without a hash, the size or the time gives an edit away."""
     src, dest, old, change = from_013
     edits = {n: data + b"x" if how != "same size" else data[:-1] + b"x" for n, data in old.items()}
     for n, data in edits.items():
         (dest / n).write_bytes(data)
-        when = 1_700_000_000 if how == "same time" else 1_750_000_000
+        when = {"same time": 1_700_000_000, "the original's new time": 1_700_100_000}.get(how, 1_750_000_000)
         os.utime(dest / n, (when, when))
     change()
     res = run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
@@ -832,6 +1026,116 @@ def test_a_deleted_copy_of_a_placeholder_is_not_called_done(lib):
     s = lib.run(fetch_placeholders=True)
     assert set(s["counts"]) == {status}
     lib.expect(old=1)
+
+
+@pytest.mark.parametrize("fetched", [False, True], ids=["later-on-disk", "fetched"])
+@pytest.mark.parametrize("lib", ["extra"], indirect=True)
+def test_a_pdf_is_not_left_behind_when_the_word_file_is_fetched_again(lib, fetched):
+    """The Word copy is gone, and the new version is only a placeholder at first."""
+    lib.run()
+    (lib.dest / "Report.docx").unlink()
+    lib.new_version()
+    (placeholder_then_fetched if fetched else placeholder)(lib)
+    for _ in range(2):
+        lib.run()
+        lib.expect(old=2)
+
+
+@pytest.mark.parametrize("lib", ["converted", "extra"], indirect=True)
+def test_a_deleted_word_file_comes_back_only_in_the_formats_asked_for(lib):
+    lib.run()
+    (lib.dest / "Report.docx").unlink()
+    only_pdf = {"document": ["pdf"]}
+    for _ in range(2):
+        asked = len(lib.fake.hits)
+        s = lib.run(formats=only_pdf)
+        assert lib.files() == {"Report.pdf": 1} and s["counts"] == {"converted": 1} and s["finished"]
+        assert lib.row()["fmt"] == "pdf" and lib.row()["out_rel"] == "Report.pdf" and not lib.row()["extra"]
+    assert len(lib.fake.hits) == asked
+    lib.new_version()
+    lib.run(formats=only_pdf)
+    assert lib.files() == {"Report.pdf": 2}
+    lib.run(formats={})
+    assert lib.files() == {"Report.docx": 2, "Report.pdf": 2}
+
+
+@pytest.mark.parametrize("lib", ["converted", "extra"], indirect=True)
+def test_a_deleted_word_file_of_a_placeholder_is_not_called_done_by_a_pdf_run(lib):
+    lib.run()
+    (lib.dest / "Report.docx").unlink()
+    if lib.extra:
+        (lib.dest / "Report.pdf").unlink()
+    size = (lib.src / lib.rel).stat().st_size
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(inventory, "is_placeholder", lambda st: st.st_size == size)
+        assert lib.run(formats={"document": ["pdf"]})["counts"] == {"not_on_disk": 1}
+    lib.run(formats={"document": ["pdf"]})
+    assert lib.files() == {"Report.pdf": 1}
+
+
+@pytest.mark.parametrize("formats, files", [(WORD_AND_PDF, {"Report.docx": 1, "Report.pdf": 1}), ({"document": ["pdf"]}, {"Report.pdf": 1})],
+                         ids=["word and pdf", "pdf"])
+@pytest.mark.parametrize("lib", ["browser"], indirect=True)
+def test_the_first_browser_run_fetches_every_format_it_asks_for(lib, formats, files):
+    """An earlier run was refused, and asked for the Word file only."""
+    run.copy_library(options(lib.src, lib.dest, lib.fake))
+    assert lib.files() == {} and lib.row()["status"] == "not_shared"
+    s = lib.run(formats=formats)
+    assert lib.files() == files and s["counts"] == {"converted": 1} and s["finished"]
+
+
+PAGE = "Report (Google Docs link).html"
+
+
+@pytest.mark.parametrize("of_013", [False, True], ids=["now", "0.1.3"])
+@pytest.mark.parametrize("lib", ["browser"], indirect=True)
+def test_a_link_page_the_user_edited_stays(lib, of_013):
+    lib.signed_in = False
+    lib.run()
+    if of_013:
+        forget_pages(lib)
+    lib.edit(PAGE, b"<p>who to ask about it</p>")
+    lib.run()
+    assert (lib.dest / PAGE).read_bytes() == b"<p>who to ask about it</p>"
+    lib.signed_in = True
+    lib.run()
+    assert (lib.dest / PAGE).read_bytes() == b"<p>who to ask about it</p>" and lib.files() == {"Report.docx": 1}
+    assert lib.row()["link_rel"] == ""
+
+
+@pytest.mark.parametrize("of_013", [False, True], ids=["now", "0.1.3"])
+@pytest.mark.parametrize("lib", ["browser"], indirect=True)
+def test_a_link_page_nobody_touched_goes_when_the_file_comes(lib, of_013, monkeypatch):
+    lib.signed_in = False
+    lib.run()
+    if of_013:
+        forget_pages(lib)
+        lib.edit(PAGE, (lib.dest / PAGE).read_bytes().replace(b"gdocout " + run.__version__.encode(), b"gdocout 0.1.3").replace(b"\n", b"\r\n"))
+    monkeypatch.setattr(run.time, "strftime", lambda f: "2027-01-01")  # another day, another date in the page
+    lib.run()
+    assert b"2027-01-01" in (lib.dest / PAGE).read_bytes()
+    lib.signed_in = True
+    lib.run()
+    assert not (lib.dest / PAGE).exists() and lib.files() == {"Report.docx": 1}
+
+
+@pytest.mark.parametrize("lib", ["browser"], indirect=True)
+def test_a_link_page_edited_after_a_killed_run_stays(lib):
+    lib.signed_in = False
+    lib.killed(after_pages=True)
+    page = (lib.dest / PAGE).read_bytes()
+    lib.edit(PAGE, page.replace(b"wants a sign-in", b"wants a sign-in. Ask the office"))  # only the words between the tags
+    lib.run()
+    assert b"Ask the office" in (lib.dest / PAGE).read_bytes()
+    assert len(list(lib.dest.glob("*link*.html"))) == 1  # and it's still known as this file's page
+
+
+def forget_pages(lib):
+    """The record as 0.1.3 left it: nothing in it about the page."""
+    con = sqlite3.connect(str(lib.dest / ".gdocout/state.db"))
+    con.execute("UPDATE files SET facts = '{}'")
+    con.commit()
+    con.close()
 
 
 def test_a_whole_deleted_folder_comes_back(library, tmp_path, fake_google):

@@ -35,7 +35,7 @@ def rows(entries: List[Entry]) -> List[Dict[str, object]]:
         if e.note:
             row["n"] = e.note
         if e.facts:
-            row["f"] = {k: v for k, v in e.facts.items() if k not in ("sha256", "last", "beside")}  # the last two are run.py's
+            row["f"] = {k: v for k, v in e.facts.items() if k not in ("sha256", "last", "next", "beside", "page")}  # the last four are run.py's
             if "sha256" in e.facts:
                 row["h"] = e.facts["sha256"]
         if e.warnings:
