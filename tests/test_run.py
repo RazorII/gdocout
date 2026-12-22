@@ -1,14 +1,26 @@
 """Whole runs against a fake Google: every outcome, pacing, resume and the safety checks."""
 
 import json
+import os
+import re
+import shutil
+import socketserver
+import sqlite3
+import threading
 import zipfile
 
 import pytest
-from conftest import stub
+from conftest import make_docx, stub
 
-from gdocout import fetch, run
+from gdocout import fetch, inventory, placeholders, run
 from gdocout.pacing import Pacer
 from gdocout.selection import Selection
+
+
+@pytest.fixture(autouse=True)
+def quick_goodbye(monkeypatch):
+    """The fake Google looks every half second whether it should stop; with this many tests that adds up."""
+    monkeypatch.setattr(socketserver.BaseServer.serve_forever, "__defaults__", (0.01,))
 
 
 def fast_pacer(**kw):
@@ -258,3 +270,581 @@ def test_left_out_files_keep_their_names_for_later(library, tmp_path, fake_googl
     assert (dest / "Old/Report (from Google Docs).docx").exists() and not (dest / "Old/Report.docx").exists()
     run.copy_library(options(library, dest, fake_google))
     assert (dest / "Old/Report.docx").read_bytes() == b"a real Word file"
+
+
+# -- what's already in the copy: edited files stay, missing ones come back -------------------------------------------
+
+LEFT_ALONE = ("The file that was here was changed or isn't gdocout's, so it stays as it is. "
+              "The new version is beside it: {}.")
+WORD_AND_PDF = {"document": ["docx", "pdf"]}
+EDIT = b"what the user wrote"
+ROUTES = ["copied", "converted", "extra", "browser", "browser extra"]
+
+
+class Library:
+    """One file, copied along one route, that gets new versions; and what its copy looks like."""
+
+    def __init__(self, tmp_path, fake, monkeypatch, route="copied"):
+        self.src, self.dest, self.dl = tmp_path / "Drive", tmp_path / "Copy", tmp_path / "Downloads"
+        self.src.mkdir()
+        self.dl.mkdir()
+        self.fake, self.mp, self.route, self.version = fake, monkeypatch, route, 0
+        self.google, self.via_browser, self.extra = route != "copied", route.startswith("browser"), route.endswith("extra")
+        self.rel = "Report.gdoc" if self.google else "Report.txt"
+        self.name = {"copied": "Report.txt"}.get(route, "Report.pdf" if self.extra else "Report.docx")
+        self.gid = "private1aaaa" if self.via_browser else "okdoc1aaaaaa"
+        self.signed_in, self.refuse, self.res = True, False, None
+        real = fake.answer
+
+        def answer(path):
+            if self.refuse:
+                fake.hits.append(path)
+                return 404, "text/html", b"<html><title>Page Not Found</title></html>"
+            code, ctype, body = real(path)
+            return (code, ctype, self.body(path)) if code == 200 and "/export" in path else (code, ctype, body)
+
+        fake.answer = answer
+        self.new_version()
+
+    def body(self, url):
+        if "format=pdf" in url:
+            return f"%PDF-1.4\n%version {self.version}\n%%EOF\n".encode()
+        return make_docx(f"version {self.version}")
+
+    def new_version(self):
+        self.version += 1
+        path = self.src / self.rel
+        if self.google:
+            stub(path, self.gid)
+        else:
+            path.write_bytes(f"version {self.version}".encode() + b"." * self.version)  # a placeholder tells a change by its size
+        os.utime(path, (self.time, self.time))
+
+    @property
+    def time(self):
+        return 1_700_000_000 + 100_000 * self.version
+
+    def opener(self, url, background):
+        if self.signed_in:
+            (self.dl / ("Report.pdf" if "format=pdf" in url else "Report.docx")).write_bytes(self.body(url))
+
+    def run(self, **kw):
+        if self.extra:
+            kw.setdefault("formats", WORD_AND_PDF)
+        if self.via_browser:
+            self.mp.setattr("gdocout.browser.POLL", 0.01)
+            self.mp.setattr("gdocout.browser._mark", lambda path: ["https://docs.google.com/d/" + self.gid])
+            kw.update(browser="default", downloads=self.dl, opener=self.opener, browser_timeout=0.1)
+        self.res = run.copy_library(options(self.src, self.dest, self.fake, **kw))
+        return self.res.summary
+
+    def killed(self, **kw):
+        """A run that's killed at the worst moment: every file is in place, and the record knows about none of them."""
+        real, db = run._Run._mirror_folders, self.dest / ".gdocout/state.db"
+        kept = {}
+
+        def keep(this):
+            kept["db"] = "\n".join(this.state.db.iterdump())
+            real(this)
+
+        self.mp.setattr(run._Run, "_mirror_folders", keep)
+        self.run(**kw)
+        self.mp.setattr(run._Run, "_mirror_folders", real)
+        for p in db.parent.glob("state.db*"):
+            p.unlink()
+        con = sqlite3.connect(str(db))
+        con.executescript(kept["db"])
+        con.close()
+
+    def edit(self, name=None, data=EDIT):
+        path = self.dest / (name or self.name)
+        path.write_bytes(data)
+        os.utime(path, (1_750_000_000, 1_750_000_000))
+
+    def beside(self, n=2):
+        base, ext = os.path.splitext(self.name)
+        return f"{base} ({n}){ext}"
+
+    def files(self):
+        """Name -> the version in it, or its bytes if gdocout never wrote them."""
+        out = {}
+        for p in self.dest.rglob("*"):
+            rel = p.relative_to(self.dest).as_posix()
+            if p.is_dir() or rel.startswith(".gdocout") or rel == "gdocout-report.html" or "Google Docs link" in rel:
+                continue
+            data = p.read_bytes()
+            text = zipfile.ZipFile(p).read("word/document.xml") if data[:2] == b"PK" else data
+            m = re.search(rb"version (\d+)", text)
+            out[rel] = int(m.group(1)) if m else data
+        return out
+
+    def row(self, rel=None):
+        rows = [json.loads(x) for x in (self.dest / ".gdocout/files.jsonl").read_text(encoding="utf-8").splitlines()]
+        return {r["rel"]: r for r in rows}[rel or self.rel]
+
+    def expect(self, **names):
+        """The files there are now; the Word file beside an extra format is always the newest version."""
+        want = {self.name: names["old"], **({self.beside(): names["new"]} if "new" in names else {})}
+        if self.extra:
+            want["Report.docx"] = self.version
+        assert self.files() == want
+
+
+@pytest.fixture
+def lib(request, tmp_path, fake_google, monkeypatch):
+    return Library(tmp_path, fake_google, monkeypatch, getattr(request, "param", "copied"))
+
+
+every_route = pytest.mark.parametrize("lib", ROUTES, indirect=True)
+
+
+@every_route
+def test_an_edited_copy_stays_and_the_new_version_goes_beside_it(lib):
+    lib.run()
+    lib.expect(old=1)
+    lib.edit()
+    lib.new_version()
+    s = lib.run()
+    lib.expect(old=EDIT, new=2)
+    assert s["attention"]["edited_copies"] == {"label": "Left alone: changed or not gdocout's", "count": 1, "examples": [lib.name]}
+    assert lib.row()["note"].endswith(LEFT_ALONE.format(lib.beside()))
+    assert "edited_copies" in (lib.dest / "gdocout-report.html").read_text(encoding="utf-8")
+    asked = len(lib.fake.hits)
+    s = lib.run()  # nothing new: nothing is touched, and it's still said
+    lib.expect(old=EDIT, new=2)
+    assert len(lib.fake.hits) == asked and s["attention"]["edited_copies"]["count"] == 1
+    assert lib.row()["note"].count(LEFT_ALONE.format(lib.beside())) == 1
+    lib.new_version()  # from now on the file beside it is the one gdocout keeps up to date
+    s = lib.run()
+    lib.expect(old=EDIT, new=3)
+    assert s["attention"]["edited_copies"]["count"] == 1 and LEFT_ALONE.format(lib.beside()) in lib.row()["note"]
+    (lib.dest / lib.name).unlink()  # the user is done with it
+    s = lib.run()
+    assert "edited_copies" not in s["attention"] and "stays as it is" not in lib.row()["note"]
+
+
+@every_route
+def test_an_edit_survives_a_run_that_was_killed(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    lib.killed()
+    for _ in range(2):
+        lib.run()
+        lib.expect(old=EDIT, new=2)  # the file it had already put beside is found again: no "(3)"
+        assert lib.row()["note"].endswith(LEFT_ALONE.format(lib.beside()))
+
+
+@every_route
+def test_an_edit_survives_a_run_that_was_stopped_early(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    stop = threading.Event()
+    stop.set()
+    lib.run(cancel=stop)
+    for _ in range(2):
+        lib.run()
+        lib.expect(old=EDIT, new=2)
+
+
+def unreadable(lib):
+    """The original is there, but opening it fails."""
+    real_open, original = open, str(lib.src.resolve() / lib.rel)
+
+    def refuse(path, *a, **kw):
+        if str(path) == original:
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *a, **kw)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(inventory, "open", refuse, raising=False)
+        mp.setattr(run, "open", refuse, raising=False)
+        assert lib.run()["counts"] == {"unreadable": 1}
+
+
+def placeholder(lib):
+    size = (lib.src / lib.rel).stat().st_size
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(inventory, "is_placeholder", lambda st: st.st_size == size)
+        lib.run()
+
+
+def placeholder_then_fetched(lib):
+    size, state = (lib.src / lib.rel).stat().st_size, {"away": True}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(inventory, "is_placeholder", lambda st: state["away"] and st.st_size == size)
+        lib.run()
+        mp.setattr(placeholders, "fetch_all", lambda todo: [(state.update(away=False) or True, "") for _ in todo])
+        lib.run(fetch_placeholders=True)
+
+
+def refused(lib):
+    lib.refuse = True
+    lib.run()
+    lib.refuse = False
+
+
+def never_arrived(lib):
+    lib.signed_in = False
+    lib.run()
+    lib.signed_in = True
+
+
+def away(lib):
+    (lib.src / lib.rel).rename(lib.src.parent / "elsewhere")
+    assert lib.run()["counts"] == {"source_gone": 1}
+    (lib.src.parent / "elsewhere").rename(lib.src / lib.rel)
+
+
+def left_out(lib):
+    lib.run(selection=Selection(exclude=["Report*"]))
+
+
+MISHAPS = [(r, m) for r in ROUTES for m in (unreadable, placeholder, placeholder_then_fetched, away, left_out)]
+MISHAPS += [(r, refused) for r in ("converted", "extra")] + [(r, never_arrived) for r in ("browser", "browser extra")]
+every_mishap = pytest.mark.parametrize("lib, mishap", MISHAPS, indirect=["lib"], ids=[f"{r}-{m.__name__}" for r, m in MISHAPS])
+
+
+@every_mishap
+def test_an_edit_survives_a_run_that_got_nothing(lib, mishap):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    mishap(lib)
+    assert lib.files()[lib.name] == EDIT
+    for _ in range(2):
+        lib.run(recheck=True)
+        lib.expect(old=EDIT, new=2)
+
+
+@every_mishap
+def test_after_a_run_that_got_nothing_an_unedited_copy_is_replaced_in_place(lib, mishap):
+    lib.run()
+    lib.new_version()
+    mishap(lib)
+    for _ in range(2):
+        assert "edited_copies" not in lib.run(recheck=True)["attention"]
+        lib.expect(old=2)
+
+
+@every_route
+def test_an_original_that_was_away_for_a_while_is_not_done_again(lib):
+    lib.run()
+    lib.edit()
+    asked = len(lib.fake.hits)
+    away(lib)
+    s = lib.run()
+    lib.expect(old=EDIT)
+    assert len(lib.fake.hits) == asked and "source_gone" not in s["counts"] and s["attention"] == {}
+
+
+def an_hour(lib):
+    move_times(lib, 3600)
+
+
+def a_second(lib):
+    move_times(lib, 1)
+
+
+def move_times(lib, seconds):
+    for name in lib.files():
+        st = (lib.dest / name).stat()
+        os.utime(lib.dest / name, (st.st_atime, st.st_mtime + seconds))
+
+
+@every_route
+@pytest.mark.parametrize("what", [None, an_hour, a_second], ids=["nothing", "an-hour", "a-second"])
+def test_when_only_the_original_changed_the_copy_is_replaced_in_place(lib, what):
+    lib.run()
+    if what:
+        what(lib)
+    lib.new_version()
+    assert "edited_copies" not in lib.run()["attention"]
+    lib.expect(old=2)
+    assert "stays as it is" not in lib.row()["note"]
+
+
+@every_route
+def test_after_a_killed_run_an_unedited_copy_is_replaced_in_place(lib):
+    lib.killed()  # the very first run
+    lib.new_version()
+    lib.killed()  # finds version 1, though nothing was ever noted about it
+    lib.new_version()
+    for _ in range(2):
+        assert "edited_copies" not in lib.run()["attention"]
+        lib.expect(old=3)
+
+
+@every_route
+def test_a_program_that_keeps_the_time_does_not_hide_an_edit(lib):
+    lib.run()
+    old = (lib.dest / lib.name).stat().st_mtime
+    lib.edit()
+    os.utime(lib.dest / lib.name, (old, old))
+    lib.new_version()
+    lib.run()
+    lib.expect(old=EDIT, new=2)
+
+
+@every_route
+def test_a_file_of_the_users_own_under_a_name_gdocout_needs(lib):
+    held = lib.src.parent / "held"
+    (lib.src / lib.rel).rename(held)
+    lib.run()
+    lib.edit()  # nothing was ever copied to this name
+    held.rename(lib.src / lib.rel)
+    for _ in range(2):
+        assert lib.run()["attention"]["edited_copies"]["examples"] == [lib.name]
+        lib.expect(old=EDIT, new=1)
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_an_edited_copy_survives_an_ordinary_file_that_later_needs_its_name(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    lib.run()
+    (lib.src / "Report.docx").write_bytes(b"an ordinary Word file")
+    for _ in range(2):
+        s = lib.run()
+        assert lib.files() == {"Report.docx": EDIT, "Report (2).docx": 2, "Report (3).docx": b"an ordinary Word file"}
+        assert s["attention"]["edited_copies"]["count"] == 2
+
+
+def test_a_folder_in_the_way_is_left_alone(lib):
+    lib.run()
+    (lib.dest / lib.name).unlink()
+    (lib.dest / lib.name).mkdir()
+    (lib.dest / lib.name / "inside.txt").write_bytes(EDIT)
+    lib.run()
+    assert lib.files() == {"Report.txt/inside.txt": EDIT, "Report (2).txt": 1}
+
+
+def test_a_new_name_is_never_one_another_file_owns(lib):
+    """The other file's copy isn't there at the moment, and its name differs only in case."""
+    (lib.src / "Same").mkdir()
+    (lib.src / "Same/REPORT.txt").write_bytes(b"the other one")
+    lib.run(flat=True)
+    assert lib.files() == {"Report.txt": 1, "REPORT (2).txt": b"the other one"}
+    lib.edit()
+    (lib.dest / "REPORT (2).txt").unlink()
+    lib.new_version()
+    lib.run(flat=True, selection=Selection(exclude=["Same/*"]))
+    assert lib.files() == {"Report.txt": EDIT, "Report (3).txt": 2}
+    lib.run(flat=True)
+    assert lib.files() == {"Report.txt": EDIT, "REPORT (2).txt": b"the other one", "Report (3).txt": 2}
+
+
+def test_a_new_name_is_never_one_the_user_took(lib):
+    lib.run()
+    lib.edit()
+    lib.edit("Report (2).txt", b"also the user's")
+    lib.new_version()
+    for _ in range(2):
+        lib.run()
+        assert lib.files() == {"Report.txt": EDIT, "Report (2).txt": b"also the user's", "Report (3).txt": 2}
+        assert lib.row()["note"].endswith(LEFT_ALONE.format("Report (3).txt"))
+
+
+def test_many_edited_copies_at_once_each_get_their_own_name(tmp_path, fake_google):
+    src, dest = tmp_path / "Drive", tmp_path / "Copy"
+    for i in range(12):
+        stub(src / f"{i}/Report.gdoc", f"okdoc{i:02d}aaaaa")
+    o = dict(flat=True, pacer=fast_pacer(start=8, maximum=8))
+    run.copy_library(options(src, dest, fake_google, **o))
+    names = sorted(p.name for p in dest.glob("*.docx"))
+    for n in names:
+        (dest / n).write_bytes(n.encode())
+        os.utime(dest / n, (1_750_000_000, 1_750_000_000))
+    for i in range(12):
+        os.utime(src / f"{i}/Report.gdoc", (1_760_000_000 + 10 * i, 1_760_000_000 + 10 * i))
+    run.copy_library(options(src, dest, fake_google, flat=True, pacer=fast_pacer(start=8, maximum=8)))
+    assert len(names) == 12 and all((dest / n).read_bytes() == n.encode() for n in names)
+    assert len(list(dest.glob("*.docx"))) == 24
+
+
+def test_the_report_does_not_list_what_gdocout_remembers(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    lib.run()
+    assert lib.row()["facts"]["beside"] == [lib.name]
+    page = (lib.dest / "gdocout-report.html").read_text(encoding="utf-8")
+    assert '"beside"' not in page and '"sha256"' not in page
+
+
+# A record as 0.1.3 wrote it: a hash for the copied file, none for the converted ones.
+RECORD_013 = """
+CREATE TABLE files (rel TEXT PRIMARY KEY, kind TEXT, ext TEXT, size INTEGER, mtime TEXT, gid TEXT, key TEXT, account TEXT,
+ fmt TEXT, status TEXT, out_rel TEXT, extra TEXT, link_rel TEXT, renamed TEXT, note TEXT, facts TEXT, warnings TEXT,
+ out_size TEXT, attempts INTEGER, seconds TEXT);
+INSERT INTO "files" VALUES('Notes.txt','file','.txt',9,'1700000000.0','','','','','copied','Notes.txt','{}','','0','',
+ '{"sha256": "b19f8edae2ee6c225b7278b289c2823ab9accfa225c5d67c4bef270b88ea55f0"}','[]','9',0,'0.0');
+INSERT INTO "files" VALUES('Report.gdoc','document','.gdoc',STUB,'1700000000.0','okdoc1aaaaaa','','x@example.com','docx',
+ 'converted','Report.docx','{"pdf": {"o": "Report.pdf", "st": "converted", "n": "", "s": 26, "f": {}}}','','0','',
+ '{"words": 3, "paragraphs": 1, "images": 0}','[]','DOCX',0,'0.003');
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
+INSERT INTO "meta" VALUES('source','SOURCE');
+INSERT INTO "meta" VALUES('flat','false');
+INSERT INTO "meta" VALUES('version','0.1.3');
+INSERT INTO "meta" VALUES('started','2026-11-01 10:00:00');
+"""
+
+
+@pytest.fixture
+def from_013(tmp_path, fake_google):
+    src, dest = tmp_path / "Drive", tmp_path / "Copy"
+    (dest / ".gdocout").mkdir(parents=True)
+    old = {"Notes.txt": b"version 1", "Report.docx": make_docx("version 1"), "Report.pdf": b"%PDF-1.4\n%version 1\n%%EOF\n"}
+    stub(src / "Report.gdoc", "okdoc1aaaaaa")
+    (src / "Notes.txt").write_bytes(old["Notes.txt"])
+    for name, data in old.items():
+        (dest / name).write_bytes(data)
+    for p in (*src.iterdir(), *(dest / n for n in old)):
+        os.utime(p, (1_700_000_000, 1_700_000_000))
+    con = sqlite3.connect(str(dest / ".gdocout/state.db"))
+    con.executescript(RECORD_013.replace("STUB", str((src / "Report.gdoc").stat().st_size)).replace("DOCX", str(len(old["Report.docx"])))
+                      .replace("SOURCE", str(src.resolve()).replace("'", "''")))
+    con.close()
+    real = fake_google.answer
+    fake_google.answer = lambda p: ((200, "application/pdf", b"%PDF-1.4\n%version 2\n%%EOF\n") if "format=pdf" in p else real(p))
+
+    def change():
+        (src / "Notes.txt").write_bytes(b"version 2")
+        for p in src.iterdir():
+            os.utime(p, (1_700_100_000, 1_700_100_000))
+
+    return src, dest, old, change
+
+
+def test_a_record_from_013_opens_and_nothing_is_done_again(from_013, fake_google):
+    src, dest, old, _ = from_013
+    res = run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
+    assert res.code == run.EXIT_OK and res.summary["counts"] == {"copied": 1, "converted": 1}
+    assert not fake_google.hits and all((dest / n).read_bytes() == data for n, data in old.items())
+
+
+@pytest.mark.parametrize("seconds_off", [0, 1])
+def test_unedited_files_of_013_are_replaced_in_place(from_013, fake_google, seconds_off):
+    src, dest, old, change = from_013
+    for n in old:
+        os.utime(dest / n, (1_700_000_000 + seconds_off, 1_700_000_000 + seconds_off))
+    change()
+    res = run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
+    assert res.summary["attention"] == {}
+    assert sorted(p.name for p in dest.iterdir()) == [".gdocout", "Notes.txt", "Report.docx", "Report.pdf", "gdocout-report.html"]
+    assert all((dest / n).read_bytes() != data for n, data in old.items())
+
+
+@pytest.mark.parametrize("how", ["other size", "same size", "same time"])
+def test_edited_files_of_013_stay(from_013, fake_google, how):
+    """Without a hash, the size or the time gives an edit away."""
+    src, dest, old, change = from_013
+    edits = {n: data + b"x" if how != "same size" else data[:-1] + b"x" for n, data in old.items()}
+    for n, data in edits.items():
+        (dest / n).write_bytes(data)
+        when = 1_700_000_000 if how == "same time" else 1_750_000_000
+        os.utime(dest / n, (when, when))
+    change()
+    res = run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
+    assert all((dest / n).read_bytes() == data for n, data in edits.items())
+    assert res.summary["attention"]["edited_copies"]["examples"] == ["Notes.txt", "Report.docx", "Report.pdf"]
+    assert (dest / "Notes (2).txt").exists() and (dest / "Report (2).docx").exists() and (dest / "Report (2).pdf").exists()
+
+
+@every_route
+def test_a_deleted_copy_comes_back(lib):
+    lib.run()
+    before = {n: (lib.dest / n).read_bytes() for n in lib.files()}
+    asked = len(lib.fake.hits)
+    (lib.dest / lib.name).unlink()
+    s = lib.run()
+    lib.expect(old=1)
+    assert s["finished"] and "edited_copies" not in s["attention"]
+    others = set(before) - {lib.name}
+    assert all((lib.dest / n).read_bytes() == before[n] for n in others)
+    if lib.google:  # and only the missing one was asked for
+        assert all(("format=pdf" in h) == lib.extra for h in lib.fake.hits[asked:] if "/export" in h)
+
+
+@every_route
+def test_a_deleted_copy_that_is_left_out_does_not_come_back(lib):
+    lib.run()
+    (lib.dest / lib.name).unlink()
+    s = lib.run(selection=Selection(exclude=["Report*"]))
+    assert lib.name not in lib.files() and s["finished"]
+    lib.run()  # chosen again
+    lib.expect(old=1)
+
+
+@pytest.mark.parametrize("lib", ["extra", "browser extra"], indirect=True)
+def test_a_deleted_extra_format_comes_back_only_if_asked_for(lib):
+    lib.run()
+    (lib.dest / "Report.pdf").unlink()
+    asked = len(lib.fake.hits)
+    s = lib.run(formats={})
+    assert lib.files() == {"Report.docx": 1} and len(lib.fake.hits) == asked and s["finished"]
+    lib.new_version()
+    lib.run(formats={})
+    assert lib.files() == {"Report.docx": 2}
+    lib.run()
+    lib.expect(old=2)
+
+
+@pytest.mark.parametrize("lib", ["extra"], indirect=True)
+def test_an_extra_format_that_failed_is_not_tried_again_unasked(lib):
+    real = lib.fake.answer
+    lib.fake.answer = lambda path: (200, "text/html", b"<!DOCTYPE html><title>Odd</title>") if "format=pdf" in path else real(path)
+    assert "extra_failed" in lib.run()["attention"]
+    lib.fake.answer = real
+    asked = len(lib.fake.hits)
+    s = lib.run(formats={})
+    assert len(lib.fake.hits) == asked and s["attention"] == {} and lib.files() == {"Report.docx": 1}
+    lib.run()
+    lib.expect(old=1)
+
+
+@pytest.mark.parametrize("lib", ["extra", "browser extra"], indirect=True)
+def test_an_edited_pdf_beside_a_deleted_word_file_stays_as_it_is(lib):
+    lib.run()
+    lib.edit()
+    (lib.dest / "Report.docx").unlink()
+    for _ in range(2):
+        s = lib.run()
+        assert lib.files() == {"Report.docx": 1, "Report.pdf": EDIT}
+        assert "edited_copies" not in s["attention"]  # nothing new for it, so nothing to say
+
+
+@every_route
+def test_a_deleted_copy_of_a_placeholder_is_not_called_done(lib):
+    lib.run()
+    size, away_now = (lib.src / lib.rel).stat().st_size, [True]
+    lib.mp.setattr(inventory, "is_placeholder", lambda st: bool(away_now) and st.st_size == size)
+    status = lib.row()["status"]
+    assert set(lib.run()["counts"]) == {status}  # the copy is there, so its state stands
+    if lib.extra:
+        (lib.dest / "Report.docx").unlink()
+    (lib.dest / lib.name).unlink()
+    s = lib.run()
+    assert s["counts"] == {"not_on_disk": 1} and s["finished"]
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(away_now.clear() or True, "") for _ in todo])
+    s = lib.run(fetch_placeholders=True)
+    assert set(s["counts"]) == {status}
+    lib.expect(old=1)
+
+
+def test_a_whole_deleted_folder_comes_back(library, tmp_path, fake_google):
+    dest = tmp_path / "Copy"
+    run.copy_library(options(library, dest, fake_google))
+    before = {p.relative_to(dest) for p in dest.rglob("*")}
+    shutil.rmtree(dest / "Work")
+    run.copy_library(options(library, dest, fake_google))
+    assert {p.relative_to(dest) for p in dest.rglob("*")} == before
+
+
+def test_a_renamed_copy_stays_and_the_file_comes_back(lib):
+    lib.run()
+    (lib.dest / "Report.txt").rename(lib.dest / "Mine.txt")
+    lib.run()
+    assert lib.files() == {"Mine.txt": 1, "Report.txt": 1}

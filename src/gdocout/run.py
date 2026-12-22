@@ -13,6 +13,13 @@ Stages
 The state file in DEST/.gdocout makes every stage resumable: a run that stops
 (Ctrl-C, a closed laptop, Google saying no for too long, Stop in the GUI)
 continues where it left off the next time the same command runs.
+
+What's already in the copy is replaced only when it's provably gdocout's own and
+unchanged. A file the user edited, or put there, stays; the new version goes
+beside it. A copy that's gone is made again. For this, `facts` holds two things
+besides what a file is like: "last", what gdocout last put under this name (h:
+SHA-256, s: size, t: time), kept while a newer version isn't there yet; and
+"beside", the files that were left alone.
 """
 
 from __future__ import annotations
@@ -24,7 +31,9 @@ import json
 import os
 import queue
 import random
+import re
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -50,6 +59,7 @@ EXIT_THROTTLED = 5
 EXIT_INTERRUPTED = 130
 
 ATTENTION = ["download_off", "not_shared", "not_found", "no_offline_format", "not_on_disk", "unreadable", "failed", "pending", "source_gone"]
+LEFT_ALONE = "The file that was here was changed or isn't gdocout's, so it stays as it is. The new version is beside it: {}."
 EXPORTS_PER_MINUTE = 140  # measured 2026-10-24 end to end on 200 files, slow start included (8 at once peaks near 220)
 
 
@@ -229,6 +239,8 @@ class _Run:
         self.export_seconds = 0.0
         self.exported = 0
         self.stopped = ""
+        self.lock = threading.Lock()  # for `names`: downloads run at the same time
+        self.names: Set[str] = set()
         self.every = opts.progress_every or (5.0 if sys.stderr.isatty() else 30.0)
         self.live: Dict[str, object] = {"stage": "looking", "done": 0, "total": 0}
 
@@ -292,29 +304,27 @@ class _Run:
         merged: Dict[str, Entry] = {}
         for rel, e in new.items():
             prev = old.get(rel)
-            if prev is None or not prev.out_rel:
+            if prev is not None and e.status in (NOT_ON_DISK, UNREADABLE) and not e.is_google:
+                e.kind = prev.kind  # it couldn't be looked into, so it still counts as what it was
+            if prev is None or not prev.out_rel or prev.kind != e.kind:
                 if prev is not None:
-                    e.link_rel = prev.link_rel
+                    e.link_rel = prev.link_rel  # a link page left last time stays ours
                 merged[rel] = e
                 continue
-            if e.status == NOT_ON_DISK and prev.status in DONE and (not e.size or prev.size == e.size):
-                merged[rel] = prev  # copied before, evicted to a placeholder since: the copy stands
-                continue
-            if e.status != PENDING:  # now a placeholder, unreadable, ignored, no format
-                e.link_rel = prev.link_rel  # a link page left last time stays ours
-                merged[rel] = e
-                continue
-            changed = (prev.size, prev.mtime, prev.gid) != (e.size, e.mtime, e.gid)
-            keep = prev.status in DONE and not changed
-            keep = keep or (prev.status in RECHECK and not self.o.recheck and not changed)
+            if e.status == NOT_ON_DISK:  # a placeholder tells its size at most
+                changed = bool(e.size) and prev.size != e.size
+            elif e.status == UNREADABLE and not e.mtime:  # nothing is known about it
+                changed = False
+            else:
+                changed = (prev.size, prev.mtime) != (e.size, e.mtime) or (e.status == PENDING and prev.gid != e.gid)
+            if prev.status == SOURCE_GONE and prev.out_size is not None and not changed:  # it was away for a while
+                prev.status, prev.note = (CONVERTED if prev.is_google else COPIED), ""
+            # Copied before, and only a placeholder or unreadable since: the copy stands, as long as it's there.
+            keep = prev.status in DONE and not changed and self._there(prev.out_rel) and e.status in (PENDING, NOT_ON_DISK, UNREADABLE)
+            keep = keep or (prev.status in RECHECK and not self.o.recheck and not changed and e.status == PENDING)
+            merged[rel] = prev if keep else self._take_over(e, prev, changed)
             if keep:
-                merged[rel] = prev
-            else:  # do it again, under the names it already had
-                e.out_rel, e.fmt, e.renamed, e.link_rel = prev.out_rel, prev.fmt, prev.renamed, prev.link_rel
-                e.extra = {f: {"o": x["o"], "st": PENDING} for f, x in prev.extra.items()}
-                if prev.kind != e.kind:
-                    e.out_rel, e.extra = "", {}
-                merged[rel] = e
+                self._look_after(prev)
         for rel, prev in old.items():
             if rel not in new and prev.status != IGNORED:
                 prev.status, prev.note = SOURCE_GONE, "It was in the folder during an earlier run, but isn't any more."
@@ -324,6 +334,9 @@ class _Run:
         taken = [e.out_rel for e in merged.values() if e.out_rel]
         taken += [x["o"] for e in merged.values() for x in e.extra.values()]
         inventory.allocate(merged.values(), inv.dirs, self.o.flat, self.o.formats, taken_before=taken)
+        self.names = {inventory.norm(n) for n in (REPORT_NAME, STATE_DIR, *inv.dirs)}
+        for e in merged.values():
+            self.names.update(inventory.norm(n) for n in (e.out_rel, e.link_rel, *(x["o"] for x in e.extra.values())) if n)
         _apply_selection(merged.values(), self.o.selection)
         self.dirs = inv.dirs
         self.state.save(merged.values())
@@ -339,6 +352,130 @@ class _Run:
             "(system files, types with no offline format, placeholders, unreadable, or refused before)."
         )
         return merged
+
+    # -- what an earlier run left -------------------------------------------
+    def _there(self, rel: str) -> bool:
+        path = self.dst / rel
+        return bool(rel) and os.path.lexists(path) and not path.is_dir()
+
+    def _evidence(self, rel: str, facts: Dict[str, object], size: Optional[int], mtime: float) -> Dict[str, object]:
+        """What to remember about the file under a name while its next version isn't there yet."""
+        out: Dict[str, object] = {}
+        last = facts.get("last")
+        there = _stamp(self.dst / rel) if rel else ()
+        if there:  # for a file that's gone there's nothing to recognise
+            if "sha256" in facts or size is not None:  # 0.1.3 kept no hash of converted files
+                last = {"h": facts.get("sha256") or "", "s": size, "t": mtime}
+            elif _near(there[1] / 1e9, mtime) and not (last and _near(last["t"], mtime)):
+                last = {"h": "", "s": None, "t": mtime}  # put there by a run that was stopped before it could note it
+            if last:
+                out["last"] = last
+        beside = [r for r in facts.get("beside") or [] if _stamp(self.dst / r)]
+        if beside:
+            out["beside"] = beside
+        return out
+
+    def _take_over(self, e: Entry, prev: Entry, changed: bool) -> Entry:
+        """Do a file again, under the names it already had and knowing what's there under them."""
+        e.out_rel, e.fmt, e.renamed, e.link_rel = prev.out_rel, prev.fmt, prev.renamed, prev.link_rel
+        e.facts = self._evidence(prev.out_rel, prev.facts, prev.out_size, prev.mtime)
+        if not changed and not e.gid:  # couldn't be read this time
+            e.gid, e.key, e.account, e.size = prev.gid, prev.key, prev.account, e.size or prev.size
+        e.extra = prev.extra
+        for f, x in list(e.extra.items()):
+            if changed and self._there(x["o"]):
+                e.extra[f] = self._again(x, prev.mtime)
+        self._look_after_extras(e, prev.mtime)
+        return e
+
+    def _again(self, x: Dict[str, object], mtime: float) -> Dict[str, object]:
+        return {"o": x["o"], "st": PENDING, "f": self._evidence(x["o"], x.get("f") or {}, x.get("s"), mtime)}
+
+    def _look_after_extras(self, e: Entry, mtime: float) -> None:
+        """Extra formats that are gone, or were passed over, come back if this run asks for them."""
+        wanted = inventory.wanted_formats(google.KINDS[e.kind], self.o.formats) if e.is_google else []
+        for f, x in list(e.extra.items()):
+            st = x.get("st")
+            there = self._there(x["o"])
+            if (st == CONVERTED and there) or (st in (PENDING, FAILED) and (there or f in wanted)):
+                continue
+            if st in RECHECK and e.status in (CONVERTED, *RECHECK) and not self.o.recheck:
+                continue
+            if f in wanted:
+                e.extra[f] = self._again(x, mtime)
+            elif not there:
+                del e.extra[f]
+
+    def _look_after(self, e: Entry) -> None:
+        """A finished file that stays as it is: its extra formats, and whether what was left alone is still there."""
+        self._look_after_extras(e, e.mtime)
+        for facts in (e.facts, *(x.get("f") or {} for x in e.extra.values())):
+            if facts.get("beside"):
+                facts["beside"] = [r for r in facts["beside"] if _stamp(self.dst / r)]
+        self._note_left_alone(e)
+
+    def _note_left_alone(self, e: Entry) -> None:
+        """Say in the file's note what was left alone, as long as it's there. It's always the last part of the note."""
+        e.note = e.note.split(LEFT_ALONE.split("{")[0])[0].rstrip()
+        if e.status in DONE:
+            for rel, facts in ((e.out_rel, e.facts), *((x["o"], x.get("f") or {}) for x in e.extra.values())):
+                if facts.get("beside"):
+                    e.note = f"{e.note} {LEFT_ALONE.format(rel.rsplit('/', 1)[-1])}".strip()
+
+    # -- putting a finished file in place -----------------------------------
+    def _place(self, e: Entry, fmt: Optional[str], part: Path, digest: str = "") -> "_Placed":
+        """Move a finished, checked file to its name in the copy. Every route ends here.
+
+        What's there already is replaced only if it's provably gdocout's and unchanged. Otherwise it stays, and the
+        new file gets a free name beside it. Nothing about the entry is changed here: this runs in worker threads.
+        """
+        rel, facts = (e.out_rel, e.facts) if fmt is None else (e.extra[fmt]["o"], e.extra[fmt].get("f") or {})
+        digest = digest or _sha256(part)
+        path = self.dst / rel
+        seen = _is_ours(path, facts.get("last"), e.mtime)
+        with self.lock:
+            left = ""
+            if seen is None or _stamp(path) != seen:  # not ours, or written to while it was being read
+                left, rel = rel, self._free_name(e, rel)
+                path = self.dst / rel
+            os.replace(part, path)
+        return _Placed(path, rel, digest, left)
+
+    def _free_name(self, e: Entry, rel: str) -> str:
+        parent, _, leaf = rel.rpartition("/")
+        base, ext = os.path.splitext(leaf)
+        own = inventory.google_base(e) if e.is_google else os.path.splitext(e.name)[0]
+        m = re.match(re.escape(own) + r"(?: \(from [^()]+\))?(?= \(\d+\)$)", base)
+        if m:  # "Report (2)" is followed by "Report (3)"; a title that ends in a number keeps it
+            base = m.group(0)
+        n = 2
+        while True:
+            name = f"{base} ({n}){ext}"
+            new = f"{parent}/{name}" if parent else name
+            # A file with the original's time was put there by a run that was stopped before it could note the name.
+            if inventory.norm(new) not in self.names and _is_ours(self.dst / new, None, e.mtime) is not None:
+                self.names.add(inventory.norm(new))
+                return new
+            n += 1
+
+    def _record(self, e: Entry, fmt: Optional[str], facts: Dict[str, object], placed: Optional["_Placed"]) -> None:
+        """Note what a file is like now, and never lose what's known about the one that's there."""
+        x = None if fmt is None else e.extra[fmt]
+        before = e.facts if x is None else x.get("f") or {}
+        facts = {**facts, **{k: before[k] for k in ("last", "beside") if before.get(k)}}
+        if placed:
+            facts.pop("last", None)
+            facts["sha256"] = placed.sha256
+            if placed.left:
+                facts["beside"] = [*facts.get("beside", []), placed.left]
+                e.renamed = e.renamed or x is None
+        if x is None:
+            e.facts = facts
+            e.out_rel = placed.rel if placed else e.out_rel
+        else:
+            x["f"] = facts
+            x["o"] = placed.rel if placed else x["o"]
+        self._note_left_alone(e)
 
     def _mirror_folders(self) -> None:
         if self.o.flat:
@@ -397,10 +534,10 @@ class _Run:
                 shutil.copystat(src, part)
             except OSError:
                 pass
-            os.replace(part, dst)
-            fetch.unhide(dst)
+            placed = self._place(e, None, part, digest)
+            fetch.unhide(placed.path)
             e.status, e.out_size, e.note = COPIED, st.st_size, ""
-            e.facts = {"sha256": digest}
+            self._record(e, None, {}, placed)
         except _Mismatch:
             e.status, e.note = FAILED, "the copy's SHA-256 didn't match the original; it was not kept"
         except PermissionError as err:
@@ -430,9 +567,15 @@ class _Run:
                 if x.get("st") not in (PENDING, FAILED):
                     continue
                 if e.status == CONVERTED:
-                    extras.append((e, f))
+                    why = self.o.selection.why_left_out(e)
+                    if why:
+                        x["st"], x["n"] = SKIPPED, why
+                    else:
+                        extras.append((e, f))
                 elif e.status in RECHECK or e.status in (NO_FORMAT, SKIPPED):
                     x["st"], x["n"] = e.status, "the main download was refused, so this format was too"
+                elif e.status in (NOT_ON_DISK, UNREADABLE, SOURCE_GONE):  # nothing to do for it now, so it isn't pending
+                    x["st"], x["n"] = e.status, ""
         if extras and not self.pacer.stopped and not self.cancel.is_set():
             self.o.say(f"Downloading {len(extras)} extra formats …")
             self._download(extras, "extra formats")
@@ -459,8 +602,14 @@ class _Run:
                 target = e if fmt is None else replace(e, fmt=fmt)
                 dest = self.dst / (e.out_rel if fmt is None else e.extra[fmt]["o"])
                 t = time.monotonic()
+                placed: List[_Placed] = []
+
+                def place(part: Path) -> Path:
+                    placed.append(self._place(e, fmt, part))
+                    return placed[0].path
+
                 try:
-                    out = fetch.export(self.http, target, dest)
+                    out = fetch.export(self.http, target, dest, place)
                 except OSError as err:
                     if err.errno == errno.ENOSPC:
                         out = fetch.Outcome(OK, FAILED, note="the destination ran out of space")
@@ -480,7 +629,7 @@ class _Run:
                         work.put((e, fmt))
                         continue
                     out = fetch.Outcome(OK, FAILED, note=f"gave up after {e.attempts} tries: {out.note}")
-                results.put((e, fmt, out, seconds))
+                results.put((e, fmt, out, seconds, placed[0] if placed else None))
 
         threads = [threading.Thread(target=worker, daemon=True) for _ in range(self.pacer.maximum)]
         for th in threads:
@@ -494,22 +643,23 @@ class _Run:
                 if self.pacer.stopped and all(not th.is_alive() for th in threads):
                     break
                 try:
-                    e, fmt, out, seconds = results.get(timeout=0.5)
+                    e, fmt, out, seconds, placed = results.get(timeout=0.5)
                 except queue.Empty:
                     out = None
                 if out is not None:
                     handled += 1
                     if fmt is None:
                         e.status, e.note, e.seconds = out.status, out.note, seconds
-                        e.facts, e.warnings = out.facts, out.warnings
+                        e.warnings = out.warnings
                         e.out_size = out.out_size if out.status == CONVERTED else None
                         self.counts[e.status] += 1
                     else:
                         x = e.extra[fmt]
-                        x.update(st=out.status, n=out.note, s=out.out_size if out.status == CONVERTED else None, f=out.facts)
+                        x.update(st=out.status, n=out.note, s=out.out_size if out.status == CONVERTED else None)
                         if out.warnings:
                             x["w"] = out.warnings
                         self.extra_counts[out.status] += 1
+                    self._record(e, fmt, out.facts, placed if out.status == CONVERTED else None)
                     pending_save.append(e)
                 now = time.monotonic()
                 if pending_save and (now - last_save > 3 or len(pending_save) >= 50):
@@ -546,15 +696,21 @@ class _Run:
         for e, (ok, why) in zip(todo, results):
             if ok:
                 fresh = inventory.classify(self.src / e.rel, e.rel, e.name)
-                fresh.link_rel = e.link_rel
                 merged[e.rel] = fresh
+                if e.out_rel and fresh.kind == e.kind:
+                    self._take_over(fresh, e, changed=False)
+                else:
+                    fresh.link_rel = e.link_rel
                 got += 1
             else:
                 e.note = why
         self.o.say(f"Google Drive delivered {got} of {len(todo)}.")
 
     def _browser_stage(self, entries: Dict[str, Entry]) -> None:
-        todo = sorted((e for e in entries.values() if e.is_google and e.gid and e.status in (NOT_SHARED, DOWNLOAD_OFF)),
+        refused = (NOT_SHARED, DOWNLOAD_OFF)
+        todo = sorted((e for e in entries.values() if e.is_google and e.gid and (
+            e.status in refused or (e.status == CONVERTED and any(x.get("st") in refused for x in e.extra.values())
+                                    and not self.o.selection.why_left_out(e)))),
                       key=lambda e: e.rel)
         if not todo or self.cancel.is_set() or self.pacer.stopped:
             return
@@ -569,23 +725,27 @@ class _Run:
         for i, e in enumerate(todo, 1):
             if self.cancel.is_set():
                 break
-            r = self._via_browser(e, e.fmt, self.dst / e.out_rel, folder, opener, background=got > 0)
-            e.note = e.note.split(" Your browser couldn't")[0].split(" " + browser.UNFIT)[0]
+            if e.status == CONVERTED:  # only an extra format is missing
+                r = self._extras_via_browser(e, folder, opener, background=got > 0)
+            else:
+                r = self._via_browser(e, None, folder, opener, background=got > 0)
+                e.note = e.note.split(" Your browser couldn't")[0].split(" " + browser.UNFIT)[0]
+                if r.check:
+                    e.status, e.warnings, e.out_size = CONVERTED, r.check.warnings, r.size
+                    e.note = "Downloaded through your browser" + (f", signed in to Google as {e.account}." if e.account else ".") + r.note
+                    self._record(e, None, {**r.check.facts, "via": "browser"}, r.placed)
+                    self._extras_via_browser(e, folder, opener, background=True)
+                    self.counts["converted (browser)"] += 1
             if r.check:
                 got, streak, unfit = got + 1, 0, 0
-                e.status, e.facts, e.warnings = CONVERTED, {**r.check.facts, "via": "browser"}, r.check.warnings
-                e.out_size = r.size
-                e.note = "Downloaded through your browser" + (f", signed in to Google as {e.account}." if e.account else ".") + r.note
-                for f, x in e.extra.items():
-                    r2 = self._via_browser(e, f, self.dst / x["o"], folder, opener, background=True)
-                    x.update(st=CONVERTED if r2.check else FAILED, n=r2.note.strip(), s=r2.size, f=r2.check.facts if r2.check else {})
-                self.counts["converted (browser)"] += 1
             elif r.unfit:  # the browser works; gdocout just can't tell what it brought
                 unfit, arrived = unfit + 1, arrived + 1
-                e.note = f"{e.note} {r.note}"
+                if e.status != CONVERTED:
+                    e.note = f"{e.note} {r.note}"
             else:
                 streak, unfit = streak + 1, 0
-                e.note = f"{e.note} Your browser couldn't download it either: {r.note}"
+                if e.status != CONVERTED:
+                    e.note = f"{e.note} Your browser couldn't download it either: {r.note}"
             self.state.save([e])
             self.state.commit()
             self._progress(stage="through the browser", done=i, total=len(todo))
@@ -603,8 +763,20 @@ class _Run:
         if got:
             self.o.say(f"{got} of {len(todo)} came through the browser.")
 
-    def _via_browser(self, e: Entry, fmt: str, dest: Path, folder: Path, opener, background: bool) -> "_Fetched":
-        kind = google.KINDS[e.kind]
+    def _extras_via_browser(self, e: Entry, folder: Path, opener, background: bool) -> "_Fetched":
+        """The extra formats that aren't there yet; says what came of the last one."""
+        r = _Fetched()
+        for f, x in e.extra.items():
+            if x.get("st") == CONVERTED:
+                continue
+            r = self._via_browser(e, f, folder, opener, background)
+            x.update(st=CONVERTED if r.check else FAILED, n=r.note.strip(), s=r.size)
+            self._record(e, f, r.check.facts if r.check else {}, r.placed)
+        return r
+
+    def _via_browser(self, e: Entry, extra: Optional[str], folder: Path, opener, background: bool) -> "_Fetched":
+        kind, fmt = google.KINDS[e.kind], extra or e.fmt
+        dest = self.dst / (e.extra[extra]["o"] if extra else e.out_rel)
         url = google.as_account(google.export_url(kind, e.gid, fmt, e.key), e.account)
         before = browser.snapshot(folder)
         try:
@@ -624,26 +796,38 @@ class _Run:
         check = validate.check_file(got, fmt)
         if not check.ok:
             return _Fetched(f"{got.name} isn't a valid .{fmt} ({check.problem}); it was left in {folder}")
-        dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + fetch.PARTIAL)
         # Only the contents are copied: the browser's note of where it came from stays behind (see browser.py).
         # The download is removed last, so it's never the case that neither place has it.
-        if _copy_hashed(got, part) != _sha256(part):
-            part.unlink()
-            return _Fetched(f"{got.name} couldn't be copied whole; it was left in {folder}")
-        os.replace(part, dest)
-        fetch.unhide(dest)
-        if e.mtime:
-            try:
-                os.utime(dest, (e.mtime, e.mtime))
-            except OSError:
-                pass
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            digest = _copy_hashed(got, part)
+            if _sha256(part) != digest:
+                return _Fetched(f"{got.name} couldn't be copied whole; it was left in {folder}")
+            size = part.stat().st_size
+            if e.mtime:
+                try:
+                    os.utime(part, (e.mtime, e.mtime))
+                except OSError:
+                    pass
+            placed = self._place(e, extra, part, digest)
+            fetch.unhide(placed.path)
+        except OSError as err:
+            if err.errno == errno.ENOSPC:
+                raise _DiskFull("The destination ran out of space. Free some up, then run the same command again to continue.")
+            return _Fetched(f"{got.name} couldn't be saved ({err.strerror or err}); it was left in {folder}")
+        finally:
+            if part.exists():
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
         try:
             got.unlink()
         except OSError:  # it stays in the downloads folder too, which does no harm
             pass
         note = f" The title has no letters or digits to compare, so gdocout took the only new file: {got.name}." if d.guessed else ""
-        return _Fetched(note, check, dest.stat().st_size)
+        return _Fetched(note, check, size, placed)
 
     def _sweep_partials(self) -> None:
         """Remove half-written files a crash left behind; finished files are never named like this."""
@@ -757,6 +941,10 @@ def _attention(entries: List[Entry], examples: int = 10, skip: tuple = ()) -> Di
                 "examples": [e.rel for e in hits[:examples]],
             }
     failed_extra = sorted(f"{e.rel} (.{f})" for e in entries for f, x in e.extra.items() if x.get("st") == FAILED)
+    left = sorted(r for e in entries for facts in (e.facts, *(x.get("f") or {} for x in e.extra.values()))
+                  for r in facts.get("beside") or [])
+    if left:
+        out["edited_copies"] = {"label": "Left alone: changed or not gdocout's", "count": len(left), "examples": left[:examples]}
     if failed_extra:
         out["extra_failed"] = {"label": "Extra format failed", "count": len(failed_extra), "examples": failed_extra[:examples]}
     return out
@@ -800,11 +988,21 @@ def _write_manifest(state_dir: Path, entries: List[Entry], summary: Dict[str, ob
 
 
 @dataclass
+class _Placed:
+    """Where a finished file ended up."""
+    path: Path
+    rel: str
+    sha256: str
+    left: str = ""  # what was there under the first name and stayed
+
+
+@dataclass
 class _Fetched:
     """What came of one download through the browser. No check: nothing was saved, and the note says why."""
     note: str = ""
     check: Optional[validate.Check] = None
     size: Optional[int] = None
+    placed: Optional[_Placed] = None
     unfit: bool = False  # something arrived, but it may be another document
 
 
@@ -825,6 +1023,44 @@ def _copy_hashed(src: Path, dst: Path, chunk: int = 1 << 20) -> str:
         fo.flush()
         os.fsync(fo.fileno())
     return h.hexdigest()
+
+
+def _stamp(path: Path) -> Tuple[int, ...]:
+    """Tells whether a file was written to: () when there's none."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return ()
+    return st.st_size, st.st_mtime_ns
+
+
+def _near(a: float, b: float) -> bool:
+    return bool(a) and bool(b) and abs(a - b) <= 2.0  # some drives round times to 2 seconds
+
+
+def _is_ours(path: Path, last: Optional[Dict[str, object]], mtime: float) -> Optional[Tuple[int, ...]]:
+    """None if there's a file that isn't provably gdocout's, or that was changed. Otherwise its stamp, () for no file.
+
+    gdocout gives every file it writes the time of the original (2 seconds allowed, some drives round it), and records
+    its hash. A file with the original's present time is this version already, from a run that was stopped. With the
+    time it had before, the hash decides, because some programs save changes without touching the time.
+    """
+    if not os.path.lexists(path):
+        return ()
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        stamp = (st.st_size, st.st_mtime_ns)
+        if _near(st.st_mtime, mtime) and not (last and _near(last["t"], mtime)):
+            return stamp
+        if not last:
+            return None
+        if last["h"]:
+            return stamp if _sha256(path) == last["h"] else None
+        return stamp if _near(st.st_mtime, last["t"]) and last["s"] in (None, st.st_size) else None
+    except OSError:
+        return None
 
 
 def _sha256(path: Path) -> str:

@@ -214,8 +214,11 @@ def page_title(head: bytes) -> str:
     return " ".join(html.unescape(m.group(1).decode("utf-8", "replace")).split())[:120]
 
 
-def export(http: Http, entry: Entry, dest: Path) -> Outcome:
-    """Download one Google file to dest, validate it, and say what happened."""
+def export(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path], Path]] = None) -> Outcome:
+    """Download one Google file to dest, validate it, and say what happened.
+
+    `place` takes the finished, checked file to where it belongs and returns that path; without it, that's dest.
+    """
     kind = google.KINDS[entry.kind]
     url = google.export_url(kind, entry.gid, entry.fmt, entry.key)
     headers = google.key_header(entry.gid, entry.key)
@@ -236,13 +239,16 @@ def export(http: Http, entry: Entry, dest: Path) -> Outcome:
                 note = check.problem or "the download isn't a valid file"
                 return Outcome(OK, FAILED, note=note + (f" (the page said: {title})" if title else ""))
             size = part.stat().st_size
-            os.replace(part, dest)
-            unhide(dest)
-            if entry.mtime:
+            if entry.mtime:  # before it's put in place: this time is how a later run knows the file as gdocout's
                 try:
-                    os.utime(dest, (entry.mtime, entry.mtime))
+                    os.utime(part, (entry.mtime, entry.mtime))
                 except OSError:
                     pass
+            if place:
+                dest = place(part)
+            else:
+                os.replace(part, dest)
+            unhide(dest)
             return Outcome(OK, CONVERTED, facts=check.facts, warnings=check.warnings, out_size=size, filename=r.filename)
         if r.status == 401 or "accounts.google." in r.final_url:
             return _why_refused(http, kind, entry)
