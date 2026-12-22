@@ -7,8 +7,10 @@ private file, 404 for a missing one, plus throttling and flaky answers.
 
 from __future__ import annotations
 
+import faulthandler
 import io
 import json
+import os
 import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -117,6 +119,25 @@ class FakeGoogle:
         if kind == "presentation":
             return 200, "application/vnd.openxmlformats-officedocument.presentationml.presentation", make_pptx()
         return 404, "text/html", HTML_404
+
+
+LIMIT = 300  # seconds for one test; the slowest needs a small part of that
+_terminal = []
+
+
+def pytest_configure(config):
+    """Keep the real stderr: while a test runs, pytest catches everything written to it."""
+    with config.pluginmanager.getplugin("capturemanager").global_and_fixture_disabled():
+        _terminal.append(os.dup(2))
+
+
+@pytest.fixture(autouse=True)
+def no_endless_test():
+    """A test that never ends takes the whole run down with it, and says where it was stuck. Otherwise an endless loop
+    in changed code keeps running, and writing to the disk, long after whoever started it has gone."""
+    faulthandler.dump_traceback_later(LIMIT, exit=True, file=_terminal[0])
+    yield
+    faulthandler.cancel_dump_traceback_later()
 
 
 @pytest.fixture
