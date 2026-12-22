@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -268,8 +270,9 @@ def _link(args) -> int:
     dest.mkdir(parents=True, exist_ok=True)
     http = fetch.Http()
     results, code = [], 0
+    ids = {parsed[1] for parsed in map(google.parse_link, args.urls) if parsed}
     for url in args.urls:
-        for res in _one_link(http, url, dest, formats, args):
+        for res in _one_link(http, url, dest, formats, args, ids):
             results.append(res)
             if res["status"] != CONVERTED:
                 code = 1
@@ -281,7 +284,7 @@ def _link(args) -> int:
     return code
 
 
-def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[str]], args=None) -> List[Dict[str, object]]:
+def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[str]], args=None, ids=frozenset()) -> List[Dict[str, object]]:
     parsed = google.parse_link(url)
     if not parsed:
         return [{"url": url, "status": "failed", "note": "not a Google Docs, Sheets, Slides, Drawings or My Maps link"}]
@@ -304,11 +307,12 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
                                  "facts": out.facts, "warnings": out.warnings})
                 continue
             if args is not None and getattr(args, "browser", None) and out.status in ("not_shared", "download_off"):
-                got = _link_via_browser(kind, gid, key, fmt, dest, args)
+                got = _link_via_browser(kind, gid, key, fmt, dest, args, ids)
                 if got.get("status") == CONVERTED:
                     out_list.append({"url": url, "kind": kind.label, "format": fmt, **got})
                     continue
-                out.note = f"{out.note} Your browser couldn't download it either: {got.get('note')}"
+                why = str(got.get("note"))
+                out.note += f" {why}" if why.startswith(browser.UNFIT) else f" Your browser couldn't download it either: {why}"
             out_list.append({"url": url, "status": out.status or "failed", "format": fmt, "note": out.note})
             break  # a refusal applies to every format
         if out_list and (kind_name or out_list[0]["status"] != "not_found"):
@@ -317,7 +321,7 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
     return last
 
 
-def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args) -> Dict[str, object]:
+def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=frozenset()) -> Dict[str, object]:
     folder = browser.downloads_folder(args.browser, args.downloads)
     url = google.as_account(google.export_url(kind, gid, fmt, key), args.account)
     before = browser.snapshot(folder)
@@ -325,17 +329,35 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args) -> D
         browser.open_url(url, args.browser)
     except browser.BrowserError as e:
         return {"status": "failed", "note": str(e)}
-    got = browser.wait_for_download(folder, before, {"." + fmt}, timeout=60)
+    d = browser.wait_for_download(folder, before, {"." + fmt}, timeout=60, gid=gid, others=ids)
+    got = d.path
     if got is None:
+        if d.left:
+            return {"status": "failed", "note": browser.unfit_note(folder, d.left)}
         return {"status": "failed", "note": f"nothing arrived in {folder} within 60 s"}
     check = validate.check_file(got, fmt)
     if not check.ok:
         return {"status": "failed", "note": f"{got.name} isn't a valid .{fmt} ({check.problem})"}
+    # Only the contents are copied, never the browser's note of where it came from; the download goes last.
     final = _free_name(dest, got.name, fmt)
-    import shutil
-
-    shutil.move(str(got), str(final))
-    return {"status": CONVERTED, "file": str(final), "facts": check.facts, "warnings": check.warnings, "via": "browser"}
+    part = final.with_name(final.name + fetch.PARTIAL)
+    try:
+        shutil.copyfile(got, part)
+        if validate.sha256(part) != validate.sha256(got):
+            return {"status": "failed", "note": f"{got.name} couldn't be copied whole; it was left in {folder}"}
+        os.replace(part, final)
+    finally:
+        if part.exists():
+            part.unlink()
+    fetch.unhide(final)
+    try:
+        got.unlink()
+    except OSError:  # it stays in the downloads folder too, which does no harm
+        pass
+    out: Dict[str, object] = {"status": CONVERTED, "file": str(final), "facts": check.facts, "warnings": check.warnings, "via": "browser"}
+    if d.guessed:
+        out["note"] = f"took the first new file that arrived in {folder}: {got.name}"
+    return out
 
 
 def _free_name(dest: Path, name: str, fmt: str) -> Path:

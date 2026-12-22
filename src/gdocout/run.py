@@ -31,7 +31,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from . import __version__, browser, fetch, google, inventory, placeholders, report, validate
 from .inventory import REPORT_NAME, STATE_DIR
@@ -71,7 +71,9 @@ class Options:
     links: bool = True  # leave a small .html link page where a Google file couldn't be saved
     fetch_placeholders: bool = False  # ask Google Drive to download files that are only placeholders
     browser: Optional[str] = None  # "default", "chrome", …: download refused files through the user's signed-in browser
-    downloads: Optional[Path] = None  # where that browser saves downloads (found automatically when unset)
+    # where that browser saves downloads; unset, it's found by itself only for Chrome, Edge and Brave, and only when
+    # they're named above. Otherwise it's Downloads in the home folder.
+    downloads: Optional[Path] = None
     browser_timeout: float = 60.0  # seconds to wait for each browser download
     opener: Optional[Callable[[str, bool], None]] = None  # opens a URL in the browser; tests replace it
     retries: int = 3
@@ -561,56 +563,74 @@ class _Run:
         self.o.say(f"Trying {len(todo)} Google files that aren't shared by link through {who}, which should be signed in "
                    f"to Google with an account that can open them. Downloads land in {folder} and are moved into the copy …")
         opener = self.o.opener or (lambda url, bg: browser.open_url(url, self.o.browser or "default", bg))
-        got = streak = 0
+        self.gids = {e.gid for e in entries.values() if e.gid}
+        self.late: Set[Tuple[str, str]] = set()  # (title, format) of downloads that may still arrive
+        got = streak = unfit = arrived = 0
         for i, e in enumerate(todo, 1):
             if self.cancel.is_set():
                 break
-            ok, why, check = self._via_browser(e, e.fmt, self.dst / e.out_rel, folder, opener, background=got > 0)
-            e.note = e.note.split(" Your browser couldn't")[0]
-            if ok:
-                got, streak = got + 1, 0
-                e.status, e.facts, e.warnings = CONVERTED, {**check.facts, "via": "browser"}, check.warnings
-                e.out_size = (self.dst / e.out_rel).stat().st_size
-                e.note = "Downloaded through your browser" + (f", signed in to Google as {e.account}." if e.account else ".")
+            r = self._via_browser(e, e.fmt, self.dst / e.out_rel, folder, opener, background=got > 0)
+            e.note = e.note.split(" Your browser couldn't")[0].split(" " + browser.UNFIT)[0]
+            if r.check:
+                got, streak, unfit = got + 1, 0, 0
+                e.status, e.facts, e.warnings = CONVERTED, {**r.check.facts, "via": "browser"}, r.check.warnings
+                e.out_size = r.size
+                e.note = "Downloaded through your browser" + (f", signed in to Google as {e.account}." if e.account else ".") + r.note
                 for f, x in e.extra.items():
-                    ok2, why2, check2 = self._via_browser(e, f, self.dst / x["o"], folder, opener, background=True)
-                    size = (self.dst / x["o"]).stat().st_size if ok2 else None
-                    x.update(st=CONVERTED if ok2 else FAILED, n="" if ok2 else why2, s=size, f=check2.facts if ok2 else {})
+                    r2 = self._via_browser(e, f, self.dst / x["o"], folder, opener, background=True)
+                    x.update(st=CONVERTED if r2.check else FAILED, n=r2.note.strip(), s=r2.size, f=r2.check.facts if r2.check else {})
                 self.counts["converted (browser)"] += 1
+            elif r.unfit:  # the browser works; gdocout just can't tell what it brought
+                unfit, arrived = unfit + 1, arrived + 1
+                e.note = f"{e.note} {r.note}"
             else:
-                streak += 1
-                e.note = f"{e.note} Your browser couldn't download it either: {why}"
+                streak, unfit = streak + 1, 0
+                e.note = f"{e.note} Your browser couldn't download it either: {r.note}"
             self.state.save([e])
             self.state.commit()
             self._progress(stage="through the browser", done=i, total=len(todo))
-            if streak >= 3 and got == 0:
+            if streak >= 3 and got == arrived == 0:
                 self.o.say(f"Stopped trying {who}: the first {streak} files didn't download. Sign in to Google there with "
                            "the account Google Drive uses, allow downloads from docs.google.com if it asks, then run again.")
                 break
             if streak >= 10:
                 self.o.say(f"Stopped trying {who} after {streak} files in a row didn't download.")
                 break
+            if unfit >= 10:
+                self.o.say(f"Stopped using {who}: the last 10 downloads arrived, but gdocout can't tell which document each "
+                           f"one is. They're still in {folder}.")
+                break
         if got:
             self.o.say(f"{got} of {len(todo)} came through the browser.")
 
-    def _via_browser(self, e: Entry, fmt: str, dest: Path, folder: Path, opener, background: bool):
+    def _via_browser(self, e: Entry, fmt: str, dest: Path, folder: Path, opener, background: bool) -> "_Fetched":
         kind = google.KINDS[e.kind]
         url = google.as_account(google.export_url(kind, e.gid, fmt, e.key), e.account)
         before = browser.snapshot(folder)
         try:
             opener(url, background)
         except browser.BrowserError as err:
-            return False, str(err), None
-        got = browser.wait_for_download(folder, before, {"." + fmt}, timeout=self.o.browser_timeout)
-        if got is None:
-            return False, (f"nothing arrived in {folder} within {int(self.o.browser_timeout)} s; the browser may not be signed in "
-                           "with an account that can open it"), None
+            return _Fetched(str(err))
+        title = os.path.splitext(e.name)[0]
+        d = browser.wait_for_download(folder, before, {"." + fmt}, timeout=self.o.browser_timeout, gid=e.gid, title=title,
+                                      others=self.gids, late=[t for t, f in self.late if f == fmt])
+        if d.path is None:
+            self.late.add((title, fmt))
+            if d.left:
+                return _Fetched(browser.unfit_note(folder, d.left), unfit=True)
+            return _Fetched(f"nothing arrived in {folder} within {int(self.o.browser_timeout)} s; the browser may not be signed in "
+                            "with an account that can open it")
+        got = d.path
         check = validate.check_file(got, fmt)
         if not check.ok:
-            return False, f"{got.name} isn't a valid .{fmt} ({check.problem}); it was left in {folder}", None
+            return _Fetched(f"{got.name} isn't a valid .{fmt} ({check.problem}); it was left in {folder}")
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + fetch.PARTIAL)
-        shutil.move(str(got), str(part))
+        # Only the contents are copied: the browser's note of where it came from stays behind (see browser.py).
+        # The download is removed last, so it's never the case that neither place has it.
+        if _copy_hashed(got, part) != _sha256(part):
+            part.unlink()
+            return _Fetched(f"{got.name} couldn't be copied whole; it was left in {folder}")
         os.replace(part, dest)
         fetch.unhide(dest)
         if e.mtime:
@@ -618,7 +638,12 @@ class _Run:
                 os.utime(dest, (e.mtime, e.mtime))
             except OSError:
                 pass
-        return True, "", check
+        try:
+            got.unlink()
+        except OSError:  # it stays in the downloads folder too, which does no harm
+            pass
+        note = f" The title has no letters or digits to compare, so gdocout took the only new file: {got.name}." if d.guessed else ""
+        return _Fetched(note, check, dest.stat().st_size)
 
     def _sweep_partials(self) -> None:
         """Remove half-written files a crash left behind; finished files are never named like this."""
@@ -772,6 +797,15 @@ def _write_manifest(state_dir: Path, entries: List[Entry], summary: Dict[str, ob
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
     os.replace(tmp, state_dir / "files.jsonl")
     (state_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+@dataclass
+class _Fetched:
+    """What came of one download through the browser. No check: nothing was saved, and the note says why."""
+    note: str = ""
+    check: Optional[validate.Check] = None
+    size: Optional[int] = None
+    unfit: bool = False  # something arrived, but it may be another document
 
 
 class _Mismatch(Exception):
