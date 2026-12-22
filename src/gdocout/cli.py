@@ -14,7 +14,7 @@ from typing import Dict, List, Optional
 from . import __version__, browser, fetch, google, inventory, report, run, validate
 from .inventory import REPORT_NAME, STATE_DIR
 from .model import CONVERTED, FAILED, LABELS, RECHECK, Entry
-from .pacing import THROTTLE, TRANSIENT
+from .pacing import OK, THROTTLE, TRANSIENT
 from .selection import Selection, parse_types, read_list
 from .state import State
 
@@ -269,12 +269,18 @@ def _report(args) -> int:
 def _link(args) -> int:
     formats = parse_formats(args.format, args.pdf, allow_bare=True)
     dest = args.dest.expanduser().resolve()
-    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+    except FileExistsError:
+        raise run.RunError(f"{args.dest} exists and isn't a folder.") from None
+    except OSError as e:
+        raise run.RunError(f"couldn't create {args.dest} ({e.strerror or e})") from None
     http = fetch.Http()
     results, code = [], 0
+    slowed: List[bool] = []  # not empty once Google has slowed one download down for good; the rest needn't wait again
     ids = {parsed[1] for parsed in map(google.parse_link, args.urls) if parsed}
     for url in args.urls:
-        for res in _one_link(http, url, dest, formats, args, ids):
+        for res in _one_link(http, url, dest, formats, args, ids, slowed):
             results.append(res)
             if res["status"] != CONVERTED:
                 code = 1
@@ -286,7 +292,12 @@ def _link(args) -> int:
     return code
 
 
-def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[str]], args=None, ids=frozenset()) -> List[Dict[str, object]]:
+SLOWED = "Google asked to slow down. Wait a few minutes and run the same command again."
+
+
+def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[str]], args=None, ids=frozenset(),
+              slowed: Optional[List[bool]] = None) -> List[Dict[str, object]]:
+    slowed = [] if slowed is None else slowed
     parsed = google.parse_link(url)
     if not parsed:
         return [{"url": url, "status": "failed", "note": "not a Google Docs, Sheets, Slides, Drawings or My Maps link"}]
@@ -301,10 +312,18 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
         for fmt in inventory.wanted_formats(kind, formats):
             tmp_name = f"{gid}.{fmt}"
             e = Entry(rel=tmp_name, kind=kn, ext="", gid=gid, key=key, fmt=fmt)
-            out = _export_patiently(http, e, dest / (tmp_name + ".download"))
+            tmp = dest / (tmp_name + ".download")
+            try:
+                out = fetch.Outcome(THROTTLE, FAILED, note=SLOWED) if slowed else _export_patiently(http, e, tmp)
+                if out.status == CONVERTED:
+                    final = _free_name(dest, out.filename or tmp_name, fmt)
+                    tmp.replace(final)
+            except OSError as err:
+                out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
+                _remove(tmp)
+            if out.signal == THROTTLE:
+                slowed.append(True)
             if out.status == CONVERTED:
-                final = _free_name(dest, out.filename or tmp_name, fmt)
-                (dest / (tmp_name + ".download")).replace(final)
                 out_list.append({"url": url, "status": CONVERTED, "kind": kind.label, "format": fmt, "file": str(final),
                                  "facts": out.facts, "warnings": out.warnings})
                 continue
@@ -324,6 +343,13 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
     return last
 
 
+def _remove(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
 def _pause(seconds: float) -> None:
     time.sleep(seconds)
 
@@ -340,7 +366,7 @@ def _export_patiently(http: fetch.Http, e: Entry, dest: Path) -> fetch.Outcome:
         wait = waits.pop(0)
         _pause(wait if out.retry_after is None else min(30.0, out.retry_after))
     if out.signal == THROTTLE:
-        return fetch.Outcome(out.signal, FAILED, note="Google asked to slow down. Wait a few minutes and run the same command again.")
+        return fetch.Outcome(out.signal, FAILED, note=SLOWED)
     return fetch.Outcome(out.signal, FAILED, note=f"gave up after 3 tries: {out.note}")
 
 
@@ -369,14 +395,12 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=
         if validate.sha256(part) != validate.sha256(got):
             return {"status": "failed", "note": f"{got.name} couldn't be copied whole; it was left in {folder}"}
         os.replace(part, final)
+    except OSError as err:
+        return {"status": "failed", "note": f"{got.name} couldn't be saved ({err.strerror or err}); it was left in {folder}"}
     finally:
-        if part.exists():
-            part.unlink()
+        _remove(part)
     fetch.unhide(final)
-    try:
-        got.unlink()
-    except OSError:  # it stays in the downloads folder too, which does no harm
-        pass
+    _remove(got)  # if that fails, it stays in the downloads folder too, which does no harm
     out: Dict[str, object] = {"status": CONVERTED, "file": str(final), "facts": check.facts, "warnings": check.warnings, "via": "browser"}
     if d.guessed:
         out["note"] = f"took the first new file that arrived in {folder}: {got.name}"

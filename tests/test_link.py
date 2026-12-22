@@ -5,7 +5,7 @@ import json
 import pytest
 from conftest import make_docx
 
-from gdocout import browser, cli, fetch
+from gdocout import browser, cli, fetch, run
 
 DOC = "https://docs.google.com/document/d/{}/edit"
 ADDRESS_KEY = "only-in-the-address"
@@ -77,6 +77,55 @@ def test_another_links_file_and_another_sites_are_not_taken(link, arrivals):
     assert "Something arrived, but gdocout can't tell whether it's this document." in r["note"] and "Two.docx" in r["note"]
     assert "couldn't download" not in r["note"]
     assert len(list(arrivals["folder"].iterdir())) == 2 and ADDRESS_KEY not in link.out
+
+
+def test_a_strangers_document_and_an_attachment_are_not_the_first_new_file(link, arrivals):
+    arrivals["private1aaaa"] = [("Private letter.docx", address("stranger1aaaa")),
+                                ("Contract.docx", ["https://mail.google.com/mail/u/0?view=att", DOC.format("private1aaaa")])]
+    [r] = link("private1aaaa", args=arrivals["args"], code=1)
+    assert r["status"] == "not_shared" and "Contract.docx" not in r["note"]
+    assert not list(link.dest.iterdir()) and len(list(arrivals["folder"].iterdir())) == 2
+
+
+SLOWED = "Google asked to slow down. Wait a few minutes and run the same command again."
+
+
+def test_slowed_down_for_good_ends_the_waiting_for_all_the_links(link, fake_google):
+    fake_google.always_429 = True
+    r = link("okdoc1aaaaaa", "okdoc2aaaaaa", "okdoc3aaaaaa", args=["--format", "docx,pdf"], code=1)
+    assert [(x["status"], x["note"]) for x in r] == [("failed", SLOWED)] * 6
+    assert link.pauses == [2, 8] and len(fake_google.hits) == 3
+
+
+def test_a_link_after_a_403_is_still_tried(link, fake_google):
+    answer_first(fake_google, 403)
+    assert [x["status"] for x in link("okdoc1aaaaaa", "okdoc2aaaaaa", code=1)] == ["failed", "converted"]
+
+
+def test_a_destination_that_is_a_file(link, capsys):
+    link.dest.write_bytes(b"mine")
+    assert cli.main(["link", DOC.format("okdoc1aaaaaa"), "--dest", str(link.dest)]) == run.EXIT_USAGE
+    assert capsys.readouterr().err.strip().endswith(f"{link.dest} exists and isn't a folder.")
+    assert cli.main(["link", DOC.format("okdoc1aaaaaa"), "--dest", str(link.dest / "sub")]) == run.EXIT_USAGE
+    assert f"couldn't create {link.dest / 'sub'} (" in capsys.readouterr().err
+    assert link.dest.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("via", ["straight", "browser"])
+def test_a_destination_that_cannot_be_written_to(link, arrivals, monkeypatch, via):
+    def refuse(self, *a, **kw):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(fetch.Path, "replace", refuse)
+    monkeypatch.setattr(cli.shutil, "copyfile", refuse)
+    arrivals["private1aaaa"] = [("Budget.docx", address("private1aaaa"))]
+    [r] = link("okdoc1aaaaaa" if via == "straight" else "private1aaaa", args=arrivals["args"], code=1)
+    if via == "straight":
+        assert r["status"] == "failed" and r["note"] == "couldn't save it (Permission denied)"
+    else:
+        assert r["note"].endswith(f"Budget.docx couldn't be saved (Permission denied); it was left in {arrivals['folder']}")
+        assert (arrivals["folder"] / "Budget.docx").exists()
+    assert not list(link.dest.iterdir())
 
 
 def test_slowed_down_once_then_fine(link, fake_google):
