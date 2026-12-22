@@ -4,7 +4,7 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
 
 ## Requirements
 
-- Python 3.9 or newer, to install the `gdocout` command. It has no other dependencies.
+- gdocout 0.1.4 or newer, installed as [its README says](https://github.com/RazorII/gdocout#install). The plugin doesn't install it. It needs Python 3.9 or newer and nothing else.
 - A place where Claude can run commands: Claude Code on macOS, Windows or Linux.
 - Internet access to Google.
 - For files that aren't shared "anyone with the link": your web browser signed in to Google with an account that can open them (recommended: the account Google Drive uses).
@@ -12,17 +12,17 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
 ## What the plugin runs and connects to
 
 - **The plugin is one skill**: instructions that tell Claude how to use the `gdocout` command. It has no hooks, no MCP servers and no background processes.
-- **It runs one command, `gdocout`**: Python, standard library only, MIT licensed, source at [github.com/RazorII/gdocout](https://github.com/RazorII/gdocout). If it isn't installed, Claude downloads the wheel of the release this plugin belongs to from that release on GitHub, checks it against the SHA-256 written into the skill, `11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997`, and installs it with uv, pipx or pip. A wheel that doesn't match is deleted before anything is installed. The command, with uv: `mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && echo "11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997  $HOME/.local/bin/gdocout-0.1.3-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }`. On Windows the same check runs with Windows' own `certutil`, since Claude Code's shell there has no `shasum`. It goes into `~/.local`. Claude says so in one line before it does.
+- **It runs one command, `gdocout`**: Python, standard library only, MIT licensed, source at [github.com/RazorII/gdocout](https://github.com/RazorII/gdocout). The plugin doesn't install it: if it's missing or too old, Claude tells you and points you to the install instructions in gdocout's README.
 - **It connects to these sites and no others:**
   - `docs.google.com`: Google's own download links for Docs, Sheets, Slides and Drawings, and, when Google refuses one, that file's view page once, to tell "download turned off" from "not shared".
   - `*.googleusercontent.com`: where Google serves those downloads from (it redirects there).
   - `www.google.com/maps`: the download link for Google My Maps.
-  - `github.com`: only to install the command.
   No telemetry, no analytics, no other servers ([privacy policy](https://github.com/RazorII/gdocout/blob/main/PRIVACY.md)).
 - **It never handles a Google password, token or cookie.** Files shared "anyone with the link" are fetched without signing in. For the rest, with the user's OK, gdocout opens Google's download link in the user's own web browser (`--browser`), which downloads it with the user's own sign-in; gdocout then moves the finished file from the browser's download folder into the copy.
+- **With `--browser`, it looks at two more things.** To know which download is the right one, it reads the address the browser noted on new files in the downloads folder, and their names. With `--browser chrome`, `edge` or `brave`, it also reads two of that browser's settings files, `Local State` and `Preferences`, and uses only the profile's name and the download folder from them. It never opens the files that hold cookies, history or passwords.
 - **It reads the folder the user names and writes only into the destination the user names.** Claude asks for the destination every time.
-- **`gdocout gui`** serves its window to the user's own browser at `127.0.0.1` (this computer only, with a random secret in the address).
-- With `--fetch-placeholders`, it reads files that Google Drive for desktop keeps only as placeholders, so that Drive downloads them, each read with a time limit.
+- **The window** is a page gdocout serves to the user's own browser at `127.0.0.1` (this computer only, with a random secret in the address). Its folder buttons open the system's own folder dialog, through `osascript`, PowerShell, `zenity` or `kdialog`.
+- With `--fetch-placeholders`, it reads files that Google Drive for desktop keeps only as placeholders, so that Drive downloads them. A second Python process does each read, with a time limit.
 
 ## Examples
 
@@ -71,6 +71,6 @@ Claude Code asks before each new command it runs. So that a copy doesn't stop on
 }
 ```
 
-`gdocout scan` only reads the folder you name. `gdocout link` and `gdocout copy` write only into the destination you name, which Claude asks you for every time. Every other command stays on ask: Claude Code shows its permission prompt before Claude installs gdocout or opens its window in your browser (`gdocout gui`).
+`gdocout scan` only reads the folder you name. `gdocout link` and `gdocout copy` write only into the destination you name, which Claude asks you for every time. Every other command stays on ask: Claude Code shows its permission prompt before Claude opens gdocout's window in your browser (`gdocout gui`).
 
 Source, issues and the full documentation: [github.com/RazorII/gdocout](https://github.com/RazorII/gdocout). MIT licensed.

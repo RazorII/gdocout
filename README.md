@@ -21,19 +21,19 @@ On a computer with Google Drive for desktop, a Google Doc isn't really on the di
   - **Not shared by link**: the file is private or shared only with certain people.
   - **No offline format**: Google Forms and a few other types have no download at all.
 - **The folder structure is kept** (or `--flat` puts everything in one folder, numbering any names that clash).
-- **Nothing is overwritten.** A converted `Report.docx.gdoc` next to a real `Report.docx` becomes `Report (from Google Docs).docx`.
+- **Nothing is overwritten.** A converted `Report.docx.gdoc` next to a real `Report.docx` becomes `Report (from Google Docs).docx`. If you edited a file in the copy and the original changed too, your version stays and the new one is saved beside it.
 
 Then it writes **`gdocout-report.html`** into the copy: one self-contained page (no internet needed, works on a phone) listing every file, with a folder tree, filters by status, type and extension, search, a CSV download of what you're looking at, and a button that copies the Google links of the files that need their owner's attention.
 
 ## Install
 
 ```
-uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl
+uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.4/gdocout-0.1.4-py3-none-any.whl
 ```
 
-(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.3 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.3), which can't change once it's published; the [Claude plugin's README](claude-plugin/README.md) gives its SHA-256. To check that a wheel you downloaded is the one GitHub Actions built from the release's tag, run `gh attestation verify <wheel> --repo RazorII/gdocout`. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
+(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.4 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.4), which can't change once it's published; the release page gives its SHA-256. To check that a wheel you downloaded is the one GitHub Actions built from the release's tag, run `gh attestation verify <wheel> --repo RazorII/gdocout`. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
 
-There's also a [Claude plugin](claude-plugin/README.md) that runs all of this for you.
+There's also a [Claude plugin](claude-plugin/README.md) that runs all of this for you. Install gdocout first: the plugin doesn't install it, and if it's missing, Claude points you back here.
 
 ## Use
 
@@ -91,7 +91,7 @@ gdocout never handles a Google password, API key or browser cookie.
 
 Google publishes no limit for these download links, so gdocout finds a safe pace as it goes. It starts with 2 downloads at once and adds one after every 12 clean answers, up to 8. Any sign of throttling (HTTP 429, Google's "unusual traffic" page) halves that and pauses: 30 seconds, doubling each time, up to 15 minutes. After about half an hour of refusals it stops. Everything finished so far is saved, and running the same command later continues where it left off.
 
-Measured on a home connection (October 2026): about 1.8 s per Doc or Sheet, 4 s for a 3 MB deck; 200 Google files in 86 s, about 140 a minute including the slow start, and up to about 220 a minute at 8 at once. A few hundred files take minutes; thousands take tens of minutes. A 17 MB Word export downloaded fine (the 10 MB limit you may read about is the Drive API's, which gdocout doesn't use).
+Measured on a home connection (October 2026): about 1.8 s per Doc or Sheet, 4 s for a 3 MB deck; 200 Google files in 86 s, about 140 a minute including the slow start, and up to about 220 a minute at 8 at once. A few hundred files take minutes; thousands take tens of minutes. A 17 MB Word export downloaded fine (the 10 MB limit you may read about is the Drive API's, which gdocout doesn't use). There's no benchmark page: Google converts the files on its own servers, so a benchmark would measure Google, not gdocout.
 
 ## How it knows a file is good
 
@@ -126,6 +126,15 @@ Older files shared by link before Google's 2021 security update carry a *resourc
 | 2 | a problem with the request: paths, permissions, a destination in use for another folder, an unknown type or format |
 | 5 | Google kept refusing downloads from this connection, so the copy stopped with everything so far saved; run the same command later, an hour or more, to continue |
 | 130 | stopped by hand; the same command continues |
+
+## What's planned
+
+Nothing here has a date yet.
+
+- A tested answer for Claude Cowork. The plugin installs there, but nobody has tried a copy in it yet.
+- Finding the downloads folder of your default browser by itself. Today `--browser` without a name expects `Downloads` in your home folder.
+
+Smaller things you can run into today are in SUPPORT.md's [Known and planned](SUPPORT.md#known-and-planned).
 
 ## Questions, bugs and changes
 

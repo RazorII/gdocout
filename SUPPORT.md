@@ -1,0 +1,15 @@
+# Support
+
+Questions go to [Discussions](https://github.com/RazorII/gdocout/discussions/categories/q-a), bugs to [Issues](https://github.com/RazorII/gdocout/issues), security problems to [SECURITY.md](SECURITY.md).
+
+## What never goes in an issue
+
+An issue is public. Leave out Google links and file IDs (anyone with the link can open a file that's shared that way), file and folder names, email addresses, the report, and anything from the copy's `.gdocout` folder. Say what kind of file it was, what gdocout answered, and your system, Python and gdocout versions.
+
+## Known and planned
+
+- **An edit you made online can be missed when you run the same copy again.** gdocout fetches a Google file again only if its shortcut file on your computer changed, and Google doesn't say whether Drive updates that file after every edit. Meanwhile, delete the file from the copy and run the same command again, or copy into a new folder.
+- **Your browser saves downloads somewhere else.** `--browser` reads the folder from Chrome, Edge and Brave when you name them. For any other browser, or without a name, it expects `Downloads` in your home folder. Meanwhile, pass `--downloads FOLDER`. Planned: found by itself.
+- **On Linux and in private windows, a document renamed in Google a moment ago may not be picked up through the browser**, because gdocout can go only by its name there. It says which file it left in your downloads folder. Meanwhile, give the document's shortcut file (`.gdoc`, `.gsheet` or `.gslides`) the new name and run the same command again.
+- **The browser route is slow**, about ten files a minute, one at a time. Files shared by link don't need it.
+- **Claude Cowork hasn't been tested.**

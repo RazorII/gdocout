@@ -28,7 +28,7 @@ CI runs the tests on macOS, Windows and Linux. GitHub holds the first run for ev
 
 Once CI passes and I've reviewed it, I merge your pull request with a merge commit, so your commits land exactly as you pushed them, under your name. If something needs changing, I'll ask in the pull request rather than edit your branch.
 
-A release follows separately: the plugin installs a tagged version, so a merged change reaches users with the next release.
+A release follows separately: people install a tagged version, so a merged change reaches them with the next release.
 
 ## License
 

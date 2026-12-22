@@ -1,8 +1,8 @@
 """The command, the plugin and the skill must carry one version number.
 
 Claude Code only hands out a new copy of a plugin when its version changes, and
-the skill upgrades the command when it's older than the version the skill names.
-So all three move together on every release.
+the skill stops when the command is older than the version the skill names. So
+all three move together on every release.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -32,30 +33,45 @@ def test_skill_names_the_current_version():
     assert named == {__version__}, named
 
 
-INSTALL = re.compile(r"\b(?:uv\s+tool\s+install|pipx\s+install|pip3?\s+install)\b")
-CHECK = re.compile(r'echo "[0-9a-f]{64}  \$HOME/\.local/bin/(gdocout-[0-9.]+-py3-none-any\.whl)" \| shasum -a 256 -c - && ')
-# Windows: Git Bash has no shasum (install-smoke, 2026-11-29), so the check is Windows' own certutil.
-WIN_CHECK = re.compile(r'\[ "\$\(certutil -hashfile ~/\.local/bin/(gdocout-[0-9.]+-py3-none-any\.whl) SHA256 \| sed -n 2p \| '
-                       r"tr -d ' \\r'\)\" = \"[0-9a-f]{64}\" \] && ")
+INSTALL = re.compile(r"\b(?:uv\s+tool\s+(?:install|upgrade)|uvx|pipx\s+(?:install|upgrade|run)|pip3?\s+install|curl|wget)\b"
+                     r"|\.whl\b|(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
 
 
-def test_skill_installs_its_own_release_wheel_checked_by_sha256():
-    """The directory refuses an install step that pins a version without a checksum (2026-11-28). Every line of the
-    skill that installs gdocout downloads this release's wheel, checks it with shasum before installing it, and
-    installs that local file. Whether the hash is the wheel's isn't checked here."""
-    skill = SKILL.read_text(encoding="utf-8")
-    wheel = f"gdocout-{__version__}-py3-none-any.whl"
-    lines = [ln for ln in skill.splitlines() if INSTALL.search(ln)]
-    assert len(lines) == 6, lines
-    assert sum(1 for ln in lines if CHECK.search(ln)) == 3 and sum(1 for ln in lines if WIN_CHECK.search(ln)) == 3
-    for ln in lines:
-        assert f"https://github.com/RazorII/gdocout/releases/download/v{__version__}/{wheel}" in ln, ln
-        m = CHECK.search(ln) or WIN_CHECK.search(ln)
-        assert m and m.group(1) == wheel, ln
-        assert m.end() <= INSTALL.search(ln).start(), "the check must come before the install"
-        assert f"~/.local/bin/{wheel} && rm" in ln, "it installs the checked local file"
-    assert not re.search(r"git\+https://github\.com/RazorII/gdocout", skill), "a git install pins no checksum"
-    assert set(re.findall(r"gdocout-(\d+\.\d+\.\d+)-py3-none-any\.whl", skill)) == {__version__}
+def install_problems(plugin: Path) -> list[str]:
+    """What in the plugin folder installs gdocout or carries it. The directory takes neither from an organization that
+    isn't Verified (its Validate, 2026-12-22), nor a `network` field in plugin.json."""
+    problems = []
+    for p in sorted(x for x in plugin.rglob("*") if x.is_file()):
+        rel = p.relative_to(plugin).as_posix()
+        if p.suffix not in {".md", ".json", ".png"}:
+            problems.append(f"{rel}: the plugin carries no code")
+        elif p.suffix != ".png":
+            problems += [f"{rel}: installs or downloads something: {ln.strip()[:80]}"
+                         for ln in p.read_text(encoding="utf-8").splitlines() if INSTALL.search(ln)]
+    if "network" in json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")):
+        problems.append(".claude-plugin/plugin.json: has a `network` field")
+    return problems
+
+
+def test_the_plugin_installs_nothing_and_points_to_the_readme():
+    assert install_problems(PLUGIN) == []
+    for doc in (SKILL, PLUGIN / "README.md"):
+        assert "https://github.com/RazorII/gdocout#install" in doc.read_text(encoding="utf-8"), doc.name
+    assert "\n## Install\n" in (ROOT / "README.md").read_text(encoding="utf-8"), "the README has no Install section"
+
+
+@pytest.mark.parametrize("name, text", [
+    ("skills/gdocout/scripts/run.py", "print(1)\n"), ("bin/gdocout", "#!/bin/sh\n"),
+    ("skills/gdocout/SKILL.md", "uv tool install https://example.com/gdocout.whl\n"),
+    ("README.md", "a" * 64 + "\n"), ("README.md", "https://example.com/gdocout-0.1.4-py3-none-any.whl\n"),
+    ("README.md", "python3 -m pip install --user gdocout\n"), ("README.md", "curl -fsSL https://example.com/x\n"),
+    (".claude-plugin/plugin.json", '{"network": {"hosts": ["docs.google.com"]}}\n')])
+def test_an_install_step_code_or_the_network_field_is_caught(tmp_path: Path, name: str, text: str):
+    plugin = tmp_path / "claude-plugin"
+    shutil.copytree(PLUGIN, plugin)
+    (plugin / name).parent.mkdir(parents=True, exist_ok=True)
+    (plugin / name).write_text(text, encoding="utf-8")
+    assert [x.split(":")[0] for x in install_problems(plugin)] == [name]
 
 
 def test_root_readme_installs_this_release_and_never_carries_the_hash():

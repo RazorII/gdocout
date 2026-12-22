@@ -8,34 +8,17 @@ license: MIT
 
 gdocout downloads Google Docs, Sheets and Slides in Office formats through the same links Google's own Download menu uses. Files shared "anyone with the link" need **no sign-in at all**. Files that aren't shared that way can come through the **user's own web browser**, when it's signed in to Google with an account that can open them; gdocout never sees a password or a cookie. Whatever can't be fetched either way is reported, never guessed at. Every download is checked before it counts, because Google answers errors with a web page that can look like a success.
 
-This skill needs **gdocout 0.1.3 or newer**. gdocout has no dependencies beyond Python 3.9+.
+This skill needs **gdocout 0.1.4 or newer**. gdocout has no dependencies beyond Python 3.9+.
 
-## 1. Find gdocout, or install it
+## 1. Find gdocout
 
-uv and pipx put the command in `~/.local/bin`, which often isn't on the shell's PATH. So look before installing:
+uv and pipx put the command in `~/.local/bin`, which often isn't on the shell's PATH. So look in all three places:
 
 1. `gdocout --version`
-2. If that's not found: `~/.local/bin/gdocout --version` (on Windows, `%USERPROFILE%\.local\bin\gdocout.exe --version`), or `"$(uv tool dir --bin)/gdocout" --version` when uv is installed.
+2. `~/.local/bin/gdocout --version` (on Windows, `%USERPROFILE%\.local\bin\gdocout.exe --version`)
+3. `"$(uv tool dir --bin)/gdocout" --version`, when uv is installed
 
-Use whichever works for everything below. Install this release only if none of them works, or if the one that works reports a version older than 0.1.3 (the line below replaces it).
-
-Install this release's wheel from its GitHub release. The line downloads it, checks it against the SHA-256 written here, and installs it only when it matches; a download that doesn't match is deleted and nothing is installed. Prefer uv, then pipx, then pip, and run exactly one line. On macOS and Linux:
-
-```
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && echo "11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997  $HOME/.local/bin/gdocout-0.1.3-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && echo "11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997  $HOME/.local/bin/gdocout-0.1.3-py3-none-any.whl" | shasum -a 256 -c - && pipx install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && echo "11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997  $HOME/.local/bin/gdocout-0.1.3-py3-none-any.whl" | shasum -a 256 -c - && python3 -m pip install --user ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
-```
-
-On Windows (Claude Code's shell there is Git Bash, which has no `shasum`, so the check uses Windows' own `certutil`):
-
-```
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && [ "$(certutil -hashfile ~/.local/bin/gdocout-0.1.3-py3-none-any.whl SHA256 | sed -n 2p | tr -d ' \r')" = "11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997" ] && uv tool install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && [ "$(certutil -hashfile ~/.local/bin/gdocout-0.1.3-py3-none-any.whl SHA256 | sed -n 2p | tr -d ' \r')" = "11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997" ] && pipx install --force ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/gdocout-0.1.3-py3-none-any.whl https://github.com/RazorII/gdocout/releases/download/v0.1.3/gdocout-0.1.3-py3-none-any.whl && [ "$(certutil -hashfile ~/.local/bin/gdocout-0.1.3-py3-none-any.whl SHA256 | sed -n 2p | tr -d ' \r')" = "11db0ab2f39333863e437c5a5e8e59f0c70cc5947ac1c739313482f6df857997" ] && python -m pip install --user ~/.local/bin/gdocout-0.1.3-py3-none-any.whl && rm ~/.local/bin/gdocout-0.1.3-py3-none-any.whl || { rm -f ~/.local/bin/gdocout-0.1.3-py3-none-any.whl; echo "gdocout wasn't installed"; false; }
-```
-
-Tell the user in one line before you install: it downloads gdocout 0.1.3 from github.com/RazorII/gdocout and installs it into `~/.local`. If the check fails, say so and stop; never install a download that didn't match.
+Use whichever works for everything below. This plugin doesn't install gdocout. If none of them works, or the version is older than 0.1.4, tell the user that this skill needs gdocout 0.1.4 or newer, point them to the install instructions at https://github.com/RazorII/gdocout#install, and stop.
 
 ## 2. One link, or a few
 
@@ -67,6 +50,8 @@ Before copying anything, ask the user, unless they already said:
 **Files on the computer.** Google Drive for desktop's "stream files" mode keeps only placeholders for files nobody opened, and those can't be copied as they are. Before a big copy, tell the user to make the folders available offline in Google Drive: right-click the folder (or My Drive) › **Offline access** › **Available offline**, and wait for the green ticks; or switch Drive to **Mirror files** (Drive › Settings › Preferences › Folders from Drive › My Drive syncing options). Only the user can change that setting (there's no command for it), unless you can operate their screen and they agree. Google Docs, Sheets and Slides never become real files in Drive either way; gdocout downloads those. As a fallback, `--fetch-placeholders` makes gdocout ask Google Drive to download each placeholder itself while Drive is running and signed in (slower for a whole Drive; each file has a time limit, so a stuck Drive can't hang the copy).
 
 **Browser signed in (recommended).** Ask whether the user is signed in to Google in their web browser with the **same account Google Drive uses**. If so, add `--browser` (or `--browser chrome|safari|edge|firefox|brave|arc`): after the link-shared files, gdocout opens each file that Google refused in that browser, one at a time, using the account recorded in the Drive shortcut file, and moves the download from the browser's download folder into the copy. Tell the user: the browser may ask once to allow downloads from docs.google.com (allow it); a file the account can't open leaves an "Access Denied" tab, and gdocout stops after three such failures in a row; these downloads run at roughly ten a minute. Files the owner shared only with the account, or where the account is the owner, come through this way, including ones whose download is turned off for viewers when the account is the owner or an editor.
+
+gdocout takes a download only if it can tell that it's the right file: by the address the browser noted on it or, where that says nothing, by its name. Anything else stays in the downloads folder. If it could be the document, the note names it. `link` knows no name, so where the browser says nothing it takes the first new file and tells you which one.
 
 ### 3b. Look before copying
 
@@ -105,10 +90,11 @@ Summarise from the JSON. **Never list every file.** The report is the place for 
   - `not_found`: deleted, or a wrong shortcut.
   - `no_offline_format`: Google Forms and other types with no download. The copy holds a small link page in their place.
   - `not_on_disk`, `unreadable`, `failed` (retried next run), `pending` (not done yet, the next run continues).
+  - `edited_copies`: files in the copy that the user changed or put there themselves. They were left alone, and the new version was saved beside each.
 - `renamed` and `with_warnings` counts, if not zero.
 - The report: `report` is a self-contained HTML page in the destination. It lists every file with a folder tree, status, type and extension filters, search, a CSV download of the filtered list, and a "Copy Google links" button that gives the owner a list of what to re-share. Offer to open it.
 
-After an owner changes sharing, `gdocout copy SOURCE --dest DEST --recheck` asks Google again about the refused files only.
+After an owner changes sharing, run the full copy from 3c again with `--recheck`: it asks Google again about the refused files only. A file the user deleted, renamed or moved in the copy comes back on the next run. To keep one out, pass `--exclude` with its name in the Drive folder (`Report.gdoc`, not `Report.docx`) every time.
 
 ### 3e. When the computer says no
 
