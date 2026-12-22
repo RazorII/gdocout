@@ -1,4 +1,4 @@
-"""tools/build_wheel.py: it builds the wheel from HEAD's export without SOURCE_DATE_EPOCH and prints its SHA-256.
+"""tools/build_wheel.py: it builds the wheel from a commit's export without SOURCE_DATE_EPOCH and prints its SHA-256.
 Offline: the build is faked here. CI builds the real one on macOS."""
 from __future__ import annotations
 
@@ -58,6 +58,13 @@ def test_build_exports_head_and_builds_without_source_date_epoch(tmp_path: Path,
     assert git[:4] == ["git", "-C", str(tmp_path / "repo"), "archive"] and git[-1] == "HEAD"
     assert tar[:2] == ["tar", "-x"] and uv[1:3] == ["build", "--wheel"]
     assert "SOURCE_DATE_EPOCH" not in uv_kw["env"], "SOURCE_DATE_EPOCH changes the wheel's bytes"
+
+
+def test_a_named_commit_is_the_one_exported(tmp_path: Path, monkeypatch, capsys):
+    t, calls = _fake_build(tmp_path, monkeypatch, "1.2.3", "gdocout-1.2.3-py3-none-any.whl")
+    assert t.main(["--commit", "abc123", "--out", str(tmp_path / "keep")]) == 0
+    assert calls[0][0][-1] == "abc123"
+    assert capsys.readouterr().out == f"{hashlib.sha256(b'a wheel').hexdigest()}  gdocout-1.2.3-py3-none-any.whl\n"
 
 
 def test_build_refuses_a_wheel_of_another_version(tmp_path: Path, monkeypatch):

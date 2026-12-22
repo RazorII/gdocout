@@ -5,7 +5,7 @@ name: test
 # install-lines  the README's install line, run as written but aimed at the last published release, since the line's
 #                own release doesn't exist until it's released
 # wheel          the release wheel, built on macOS as provenance.yml rebuilds it after a release: its SHA-256 must be
-#                the one a local tools/build_wheel.py prints for the same commit
+#                the one scripts/release.sh gets for the same commit, or it releases nothing
 # python-org     python.org's own Python on a Mac, without its "Install Certificates" step: it holds no certificates,
 #                so gdocout 0.1.3 can't download there, and this checkout can
 # ci-ok          passes only when every job above passed: the one check to read before a pull request is merged, and
@@ -102,7 +102,10 @@ jobs:
       - name: Build the wheel and print its SHA-256
         run: |
           git log -1 --format='commit %H'
-          uv run --no-project python tools/build_wheel.py
+          built="$(uv run --no-project python tools/build_wheel.py)"
+          echo "$built"
+          # An annotation on this job's check run, which scripts/release.sh reads and compares with its own wheel.
+          echo "::notice title=wheel::$built"
 
   python-org:
     runs-on: macos-15

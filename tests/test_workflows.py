@@ -92,6 +92,44 @@ def test_no_run_script_holds_an_expression(workflow: Path):
         assert "${{" not in s, s
 
 
+def swallowed(script: str) -> list[str]:
+    """What makes a failing command look fine in a run script."""
+    return re.findall(r"\|\|\s*(?:true|:|exit 0|echo)(?![\w-])|set \+\w*e|;\s*true\b|--exit-zero", script)
+
+
+@pytest.mark.parametrize("workflow", ALL, ids=lambda p: p.name)
+def test_no_step_is_switched_off_and_no_failure_is_swallowed(workflow: Path):
+    text = workflow.read_text(encoding="utf-8")
+    allowed = {TEST: ["matrix.python == '3.13'", "always()"]}      # the network tests' step, and the job ci-ok
+    assert re.findall(r"^\s*(?:-\s+)?[\"']?if[\"']?\s*:\s*(.*)$", text, re.M) == allowed.get(workflow, [])
+    assert "continue-on-error" not in text
+    for s in run_scripts(text):
+        assert swallowed(s) == [], s
+
+
+def test_swallowed_finds_what_hides_a_failure():
+    for bad in ("pytest || true", "pytest ||true", "pytest || :", "set +e", "set +eu", "pytest; true", "pytest || exit 0"):
+        assert swallowed(bad), bad
+    for good in ("x || exit 1", 'x || { echo "no"; exit 1; }', "x || rc=$?", "set -e", "echo true"):
+        assert not swallowed(good), good
+
+
+def step(job: str, name: str) -> str:
+    """The named step of a job's block."""
+    found, = [s for s in re.split(r"^      - ", job, flags=re.M) if s.startswith(f"name: {name}\n")]
+    return found
+
+
+def run_step(script: str, tmp_path: Path, fakes: dict[str, str], **env: str) -> "subprocess.CompletedProcess[str]":
+    """The script as GitHub runs it with ``shell: bash``, with nothing on the PATH but these fakes and the system's own."""
+    for name, code in fakes.items():
+        (tmp_path / name).write_text(f"#!/bin/sh\n{code}\n", encoding="utf-8")
+        (tmp_path / name).chmod(0o755)
+    return subprocess.run([shutil.which("bash"), "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin", **env}, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, encoding="utf-8")
+
+
 def jobs(text: str) -> dict[str, str]:
     """Each job's block under ``jobs:``, by name."""
     body = text.split("\njobs:\n", 1)[1]
@@ -112,6 +150,7 @@ def test_install_smoke_runs_the_readmes_line_everywhere():
     text = SMOKE.read_text(encoding="utf-8")
     assert EVERYWHERE in text and "shell: bash" in text
     assert "python tools/try_install_lines.py\n" in text, "the README's line as written, no --as"
+    assert "          ref: refs/tags/${{ inputs.tag }}\n" in text, "a branch of that name could stand in for the tag"
 
 
 def test_ci_starts_once_for_a_push_and_not_for_a_tag():
@@ -142,6 +181,12 @@ def test_ci_runs_the_suite_on_these_pythons():
     test = jobs(TEST.read_text(encoding="utf-8"))["test"]
     assert EVERYWHERE in test and 'python: ["3.9", "3.13", "3.14", "3.15"]' in test
     assert re.search(r'include:\n          - os: ubuntu-24.04\n            python: "3.9"\n', test), "3.9 on Linux"
+    assert step(test, "Tests (offline, against a fake Google)").endswith("run: python -m pytest -v\n")
+    # Without the variable, tests/test_network.py skips itself and the step is green.
+    assert step(test, "Against the real Google (Google's own public samples)").splitlines()[1:] == [
+        "        if: matrix.python == '3.13'", "        env:", '          GDOCOUT_NETWORK_TESTS: "1"',
+        "        run: python -m pytest -v tests/test_network.py", ""]
+    assert '"GDOCOUT_NETWORK_TESTS"' in (ROOT / "tests" / "test_network.py").read_text(encoding="utf-8")
 
 
 def test_ci_runs_the_readmes_line_everywhere():
@@ -151,9 +196,31 @@ def test_ci_runs_the_readmes_line_everywhere():
 
 def test_ci_builds_the_wheel_as_provenance_does():
     wheel, rebuild = (jobs(p.read_text(encoding="utf-8"))[j] for p, j in ((TEST, "wheel"), (PROVENANCE, "rebuild")))
-    assert "python tools/build_wheel.py\n" in wheel
+    assert "python tools/build_wheel.py)" in wheel
     for same in (r"runs-on: .*", r"UV_PYTHON: .*", r"uses: astral-sh/setup-uv@.*", r'version: ".*"'):
         assert re.search(same, wheel).group(0) == re.search(same, rebuild).group(0), same
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the wheel job runs on macOS")
+def test_the_wheel_job_tells_release_sh_its_wheel(tmp_path: Path):
+    """scripts/release.sh reads the annotation titled wheel of the check run named wheel."""
+    script, = run_scripts(step(jobs(TEST.read_text(encoding="utf-8"))["wheel"], "Build the wheel and print its SHA-256"))
+    p = run_step(script, tmp_path, {"git": "echo commit", "uv": "echo 'abc  gdocout.whl'"})
+    assert p.returncode == 0 and "::notice title=wheel::abc  gdocout.whl\n" in p.stdout
+    p = run_step(script, tmp_path, {"uv": "exit 1"})
+    assert p.returncode != 0 and "::notice" not in p.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the python-org job runs on macOS")
+def test_the_python_org_job_is_red_without_a_file(tmp_path: Path):
+    script, = run_scripts(step(jobs(TEST.read_text(encoding="utf-8"))["python-org"], "This version can"))
+    for writes, passes in (("echo x > \"$RUNNER_TEMP/new/a.docx\"", True), (": > \"$RUNNER_TEMP/new/a.docx\"", False),
+                           (":", False), ("echo x > \"$RUNNER_TEMP/new/a.docx\"; exit 1", False)):
+        temp = tmp_path / str(len(list(tmp_path.iterdir())))
+        temp.mkdir()
+        p = run_step(script, tmp_path, {"python": f'mkdir "$RUNNER_TEMP/new"; {writes}'},
+                     PYTHON=str(tmp_path / "python"), RUNNER_TEMP=str(temp), SAMPLE="x")
+        assert (p.returncode == 0) is passes, (writes, p.stdout)
 
 
 def test_the_python_org_job_checks_the_package_and_proves_its_starting_point():
@@ -185,7 +252,7 @@ def test_provenance_rebuilds_as_release_sh_does_and_attests_only_a_match():
     found = jobs(PROVENANCE.read_text(encoding="utf-8"))
     rebuild, attest = found["rebuild"], found["attest"]
     release = (ROOT / "scripts" / "release.sh").read_text(encoding="utf-8")
-    assert "tools/build_wheel.py --out " in release
+    assert 'tools/build_wheel.py --commit "$head_sha" --out ' in release
     steps = ("zlib.ZLIB_RUNTIME_VERSION", "python tools/build_wheel.py --out ", "gh release download ",
              '[ "$rebuilt" = "$released" ]', 'echo "digest=sha256:$rebuilt" >> "$GITHUB_OUTPUT"')
     at = [rebuild.find(s) for s in steps]

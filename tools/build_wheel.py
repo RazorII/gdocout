@@ -1,12 +1,13 @@
-"""Build the release wheel from HEAD and print its SHA-256.
+"""Build the release wheel from a commit and print its SHA-256.
 
 A release ships one wheel, built here by scripts/release.sh. With the build backend pinned exactly (pyproject.toml),
 one commit builds the same wheel byte for byte, so .github/workflows/provenance.yml can build it again from the
-release's tag and compare. This builds it with ``uv build --wheel`` from a clean export of HEAD (``git archive``, so
-an uncommitted edit never reaches it) and prints its SHA-256 and file name.
+release's tag and compare. This builds it with ``uv build --wheel`` from a clean export of a commit (``git
+archive``, so an uncommitted edit never reaches it) and prints its SHA-256 and file name.
 
-    python3 tools/build_wheel.py               # build, print "<sha256>  <file name>"
+    python3 tools/build_wheel.py               # build HEAD, print "<sha256>  <file name>"
     python3 tools/build_wheel.py --out DIR     # and keep the built wheel in DIR
+    python3 tools/build_wheel.py --commit SHA  # build that commit instead (scripts/release.sh)
 
 Needs git and uv (UV names another uv); standard library otherwise.
 """
@@ -37,8 +38,8 @@ def _run(cmd: list[str], **kw) -> None:
         raise SystemExit(f"build_wheel: {cmd[0]} failed: {exc}") from None
 
 
-def build(root: Path = ROOT, out: Path | None = None) -> tuple[str, str]:
-    """Build HEAD's wheel and return (sha256, file name). ``out``: a folder to keep a copy of the wheel in."""
+def build(root: Path = ROOT, out: Path | None = None, commit: str = "HEAD") -> tuple[str, str]:
+    """Build the commit's wheel and return (sha256, file name). ``out``: a folder to keep a copy of the wheel in."""
     uv = os.environ.get("UV") or "uv"
     if not shutil.which(uv):
         raise SystemExit(f"build_wheel: needs uv (https://docs.astral.sh/uv/), and {uv} isn't found")
@@ -47,11 +48,11 @@ def build(root: Path = ROOT, out: Path | None = None) -> tuple[str, str]:
     with tempfile.TemporaryDirectory(prefix="gdocout-wheel-") as tmp:
         src, dist, tar = Path(tmp) / "src", Path(tmp) / "dist", Path(tmp) / "head.tar"
         src.mkdir()
-        _run(["git", "-C", str(root), "archive", "--format=tar", "-o", str(tar), "HEAD"])
+        _run(["git", "-C", str(root), "archive", "--format=tar", "-o", str(tar), commit])
         _run(["tar", "-x", "-f", str(tar), "-C", str(src)])
         m = VERSION.search((src / "src" / "gdocout" / "__init__.py").read_text(encoding="utf-8"))
         if not m:
-            raise SystemExit("build_wheel: HEAD's src/gdocout/__init__.py has no __version__ line")
+            raise SystemExit(f"build_wheel: src/gdocout/__init__.py at {commit} has no __version__ line")
         name = wheel_name(m.group(1))
         _run([uv, "build", "--wheel", "--out-dir", str(dist), str(src)], env=env, stdout=sys.stderr)
         built = sorted(p.name for p in dist.glob("*.whl"))      # uv also leaves a .gitignore there
@@ -65,11 +66,12 @@ def build(root: Path = ROOT, out: Path | None = None) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="build_wheel.py", description="Build the release wheel from HEAD and print its "
-                                 "SHA-256.")
+    ap = argparse.ArgumentParser(prog="build_wheel.py", description="Build the release wheel from a commit and print "
+                                 "its SHA-256.")
     ap.add_argument("--out", type=Path, metavar="DIR", help="keep a copy of the built wheel in DIR")
+    ap.add_argument("--commit", default="HEAD", metavar="COMMIT", help="build this commit (default: HEAD)")
     args = ap.parse_args(argv)
-    sha, name = build(ROOT, args.out)
+    sha, name = build(ROOT, args.out, args.commit)
     print(f"{sha}  {name}")
     return 0
 
