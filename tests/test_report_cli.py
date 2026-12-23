@@ -88,6 +88,14 @@ def test_the_first_line_says_how_it_ended(capsys, change, first_line):
     assert capsys.readouterr().out.split("\n")[1] == first_line
 
 
+def test_the_report_says_that_something_failed(tmp_path):
+    def page(**change):
+        return report.write(tmp_path / "r.html", [], {**SUMMARY, **change}).read_text(encoding="utf-8")
+
+    assert '"failed":"Finished, but 1 file failed. Run the same command again to retry it."' in page(counts={"failed": 1})
+    assert '"failed":""' in page() and "if (D.failed){ ban.textContent = D.failed; }\nelse if (S.finished)" in page()
+
+
 def test_a_file_that_could_not_be_downloaded_with_its_pdf(tmp_path, fake_google, monkeypatch, capsys):
     real_http = fetch.Http
     monkeypatch.setattr(run.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))

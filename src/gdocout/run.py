@@ -1239,16 +1239,6 @@ class _Run:
         }
 
 
-def failed_note(summary: Dict[str, object]) -> str:
-    """How a run ended in which everything had its turn, but something failed; "" for any other end."""
-    counts = summary["counts"]
-    n = counts.get(FAILED, 0) + (summary.get("extra_formats") or {}).get(FAILED, 0)
-    if not n or summary["stopped"] or counts.get(PENDING):
-        return ""
-    what, them = ("1 file", "it") if n == 1 else (f"{n} files", "them")
-    return f"Finished, but {what} failed. Run the same command again to retry {them}."
-
-
 def _attention(entries: List[Entry], examples: int = 10, skip: tuple = (), dst: Optional[Path] = None) -> Dict[str, object]:
     out: Dict[str, object] = {}
     for status in ATTENTION:

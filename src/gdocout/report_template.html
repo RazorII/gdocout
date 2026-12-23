@@ -133,6 +133,7 @@ function fileUrl(abs){ let p = abs.replace(/\\/g,"/"); if (!p.startsWith("/")) p
 $("sub").textContent = (S.source||"") + "  →  " + (S.dest||"") + "   ·   " + (S.layout||"") + "   ·   gdocout " + (S.version||"") + "   ·   updated " + (S.updated||"");
 const ban = $("banner");
 if (S.stopped){ ban.textContent = S.stopped; }
+else if (D.failed){ ban.textContent = D.failed; }
 else if (S.finished){ ban.textContent = "Finished. Every file has been dealt with; the ones that need you are under the amber and red statuses."; ban.classList.add("done"); }
 else { ban.textContent = "Not finished: some files are still waiting. Running the same gdocout command again continues."; }
 const tr = S.this_run || {};

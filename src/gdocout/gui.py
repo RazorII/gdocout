@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.parse import parse_qs, urlencode, urlparse
 
-from . import __version__, cli, google as gkinds, run
+from . import __version__, cli, google as gkinds, report, run
 
 FORMAT_KINDS = ("document", "spreadsheet", "presentation", "drawing", "map")
 GOOGLE_WORD = {"document": "google-docs", "spreadsheet": "google-sheets", "presentation": "google-slides",
@@ -281,7 +281,7 @@ class Job:
     def status(self) -> Dict[str, object]:
         with self.lock:
             return {"running": self.running, "live": dict(self.live), "log": self.log[-40:], "summary": self.summary,
-                    "failed": run.failed_note(self.summary) if self.summary else "", "code": self.code, "error": self.error,
+                    "failed": report.failed_note(self.summary) if self.summary else "", "code": self.code, "error": self.error,
                     "command": self.command}
 
 

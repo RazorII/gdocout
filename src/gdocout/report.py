@@ -14,7 +14,17 @@ from pathlib import Path
 from typing import Dict, List
 
 from . import google
-from .model import EXPLAIN, LABELS, Entry
+from .model import EXPLAIN, FAILED, LABELS, PENDING, Entry
+
+
+def failed_note(summary: Dict[str, object]) -> str:
+    """How a run ended in which everything had its turn, but something failed; "" for any other end."""
+    counts = summary.get("counts") or {}
+    n = counts.get(FAILED, 0) + (summary.get("extra_formats") or {}).get(FAILED, 0)
+    if not n or summary.get("stopped") or counts.get(PENDING):
+        return ""
+    what, them = ("1 file", "it") if n == 1 else (f"{n} files", "them")
+    return f"Finished, but {what} failed. Run the same command again to retry {them}."
 
 
 def rows(entries: List[Entry]) -> List[Dict[str, object]]:
@@ -53,6 +63,7 @@ def rows(entries: List[Entry]) -> List[Dict[str, object]]:
 def write(path: Path, entries: List[Entry], summary: Dict[str, object]) -> Path:
     data = {
         "summary": summary,
+        "failed": failed_note(summary),
         "labels": LABELS,
         "explain": EXPLAIN,
         "kinds": {k.name: k.label for k in google.KINDS.values()},

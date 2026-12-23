@@ -235,7 +235,7 @@ def _copy(args) -> int:
 def print_summary(s: Dict[str, object]) -> None:
     counts = s["counts"]
     print()
-    print(run.failed_note(s) or ("Done." if s["finished"] else "Stopped. " + s["stopped"] if s["stopped"]
+    print(report.failed_note(s) or ("Done." if s["finished"] else "Stopped. " + s["stopped"] if s["stopped"]
                                  else "Not finished yet: run the same command again to continue."))
     for st, label in LABELS.items():
         if counts.get(st):
