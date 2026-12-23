@@ -218,10 +218,8 @@ def downloads_folder(browser: str = "default", override: Optional[Path] = None) 
     """Where the browser saves downloads, as far as that can be known without opening it."""
     if override:
         return override.expanduser()
-    if browser in ("chrome", "edge", "brave"):
-        return _chrome_family_dir(browser) or Path.home() / "Downloads"
-    default = _default_browser() if browser in ("", "default", None) else None
-    return (_chrome_family_dir(default) if default else None) or _system_downloads()
+    known = browser if browser in ("chrome", "edge", "brave") else _default_browser() if browser in ("", "default", None) else None
+    return (_chrome_family_dir(known) if known else None) or _system_downloads()
 
 
 def snapshot(folder: Path) -> Set[str]:

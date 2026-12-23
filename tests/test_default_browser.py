@@ -144,11 +144,12 @@ def test_a_moved_or_translated_folder_is_the_systems_to_know(system, special, pl
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
-def test_a_default_chrome_without_a_folder_of_its_own_uses_the_systems(system, platform):
+@pytest.mark.parametrize("named", ["default", "chrome", "edge", "brave"])
+def test_a_chrome_without_a_folder_of_its_own_uses_the_systems(system, platform, named):
     system.be(platform).browser = CHROME[platform]
     system.folder = system.home / "Elsewhere"
     system.folder.mkdir()
-    assert browser.downloads_folder() == system.folder
+    assert browser.downloads_folder(named) == system.folder
 
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
