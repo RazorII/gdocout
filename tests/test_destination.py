@@ -8,9 +8,11 @@ import stat
 
 import pytest
 from conftest import stub
-from test_run import EDIT, Library, every_route, options, quick_goodbye  # noqa: F401
+from test_run import EDIT, Library, every_route, quick_goodbye
 
 from gdocout import cli, report, run
+
+pytestmark = pytest.mark.usefixtures(quick_goodbye.__name__)
 
 FULL = "The destination ran out of space. Free some up, then run the same command again to continue."
 KEPT = "couldn't replace {} in the copy ({}). If it's locked, unlock it, then run the same command again."

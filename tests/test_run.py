@@ -981,6 +981,20 @@ def from_013(tmp_path, fake_google):
     return src, dest, old, change
 
 
+def test_an_older_version_can_go_on_with_the_record(library, tmp_path, fake_google):
+    """It reads these columns by name, and shows or drops facts it doesn't know."""
+    def columns(con):
+        return con.execute("PRAGMA table_info(files)").fetchall()
+
+    dest, old = tmp_path / "Copy", sqlite3.connect(":memory:")
+    old.executescript(RECORD_013.replace("STUB", "0").replace("DOCX", "0"))
+    run.copy_library(options(library, dest, fake_google))
+    new = sqlite3.connect(str(dest / ".gdocout/state.db"))
+    assert columns(new) == columns(old)
+    new.close()
+    old.close()
+
+
 def test_a_record_from_013_opens_and_nothing_is_done_again(from_013, fake_google):
     src, dest, old, _ = from_013
     res = run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
