@@ -337,6 +337,12 @@ def _ending(text: str) -> Tuple[str, str]:
     return (m.group(1), m.group(2)) if m else ("", "")
 
 
+def _endings(title: str) -> Set[Tuple[str, str]]:
+    """The numbers a download of this title can end in. Browsers replace "/" and ":" in a name or drop them, and dropping
+    joins the numbers around them: "Offer 10/2026" arrives as "Offer 10_2026" or as "Offer 102026"."""
+    return {_ending(re.sub(dropped, "", title)) for dropped in ("(?!)", "/", ":", "[/:]")}  # the first drops nothing
+
+
 def fits(name: str, title: str, any_number: bool = False) -> bool:
     """Whether a download called this can be the document with this title. A browser adds a number to a name that's
     taken, and so does Google Drive to a second file of one name: "Report (1)". With any_number, those don't count."""
@@ -344,8 +350,8 @@ def fits(name: str, title: str, any_number: bool = False) -> bool:
     got_n, want_n = NUMBERED.search(got), NUMBERED.search(want)
     got_plain, want_plain = _bare(got[: got_n.start()]) if got_n else got, _bare(want[: want_n.start()]) if want_n else want
 
-    def same(a: str, b: str) -> bool:
-        return bool(_letters(a)) and _letters(a) == _letters(b) and (any_number or _ending(a) == _ending(b))
+    def same(a: str, b: str) -> bool:  # a: from the download's name, b: from the title
+        return bool(_letters(a)) and _letters(a) == _letters(b) and (any_number or _ending(a) in _endings(b))
 
     if same(got, want):
         return True
