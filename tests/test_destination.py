@@ -184,6 +184,28 @@ def test_a_locked_copy_fails_by_itself_and_the_original_is_not_blamed(lib):
     lib.expect(old=2)
 
 
+@pytest.mark.parametrize("how", [pytest.param("locked", marks=can_lock), "read-only"])
+def test_a_locked_copy_is_no_trouble_when_only_the_originals_date_moved(lib, request, how):
+    copy = lib.dest / lib.name
+    lib.run()
+    if how == "locked":
+        lock(copy)
+    else:
+        request.getfixturevalue("like_windows")
+        read_only(copy)
+    os.utime(lib.src / lib.rel, (lib.time + 3600, lib.time + 3600))
+    s = lib.run()
+    assert s["counts"] == {"copied": 1} and lib.res.code == run.EXIT_OK and lib.row()["note"] == ""
+    assert lib.row()["mtime"] == lib.time + 3600
+    assert "copied" not in lib.run()["this_run"]  # the new date is in the record, so there's nothing to do
+    lib.new_version()
+    assert lib.run()["counts"] == {"failed": 1} and lib.res.code == run.EXIT_FAILED
+    lib.expect(old=1)
+    os.chflags(copy, 0) if how == "locked" else os.chmod(copy, stat.S_IREAD | stat.S_IWRITE)
+    lib.run()
+    lib.expect(old=2)
+
+
 @can_close
 @pytest.mark.parametrize("lib", ["copied", "converted", "browser"], indirect=True)
 def test_a_closed_folder_in_the_copy_fails_only_its_own_files(lib):

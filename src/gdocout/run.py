@@ -660,6 +660,8 @@ class _Run:
                     self._swap(e, part, self.dst / rel, now, last)
                 except OSError as err:
                     if err.errno in NOT_ALLOWED and now:
+                        if _holds(self.dst / rel, digest):  # only the original's date moved: nothing to replace
+                            return _Placed(self.dst / rel, rel, digest, left, kept=True)
                         raise _Blocked(_kept(self.dst / rel, err.strerror)) from None
                     raise
                 return _Placed(self.dst / rel, rel, digest, left)
@@ -1339,7 +1341,7 @@ class _Placed:
     rel: str
     sha256: str
     left: List[str] = field(default_factory=list)  # what was there under the names it would have had, and stayed
-    kept: bool = False  # there was nothing new, so the user's own version is still there
+    kept: bool = False  # there was nothing new, so what was there is still there: the user's own version, or a locked copy
 
 
 @dataclass
@@ -1520,6 +1522,13 @@ def _is_ours(path: Path, hashes: List[str], last: Optional[Dict[str, object]] = 
     except OSError:
         pass
     return None
+
+
+def _holds(path: Path, digest: str) -> bool:
+    try:
+        return _sha256(path) == digest
+    except OSError:
+        return False
 
 
 def _sha256(path: Path) -> str:
