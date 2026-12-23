@@ -284,7 +284,7 @@ class _Run:
         self.lock = threading.Lock()  # for `names`: downloads run at the same time
         self.names: Set[str] = set()
         # Folder -> where it is in the copy, for those that couldn't have their own name.
-        self.moved: Dict[str, str] = json.loads(state.get("moved") or "{}")
+        self.moved: Dict[str, str] = state.get_dict("moved")
         self.every = opts.progress_every or (5.0 if sys.stderr.isatty() else 30.0)
         self.live: Dict[str, object] = {"stage": "looking", "done": 0, "total": 0}
         self.said: Set[str] = set()

@@ -265,7 +265,7 @@ def _report(args) -> int:
         st = State(db)
         try:
             entries = list(st.load().values())
-            summary = json.loads(st.get("summary") or "{}")
+            summary = st.get_dict("summary")
         finally:
             st.close()
     except sqlite3.Error as err:

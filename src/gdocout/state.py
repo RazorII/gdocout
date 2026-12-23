@@ -17,6 +17,18 @@ COLUMNS = [f.name for f in fields(Entry)]
 JSON_COLUMNS = {"facts", "warnings", "extra"}
 
 
+def _read(text: object, kind: type) -> object:
+    value = json.loads(text) if text else kind()
+    if not isinstance(value, kind):
+        raise ValueError
+    return value
+
+
+def _damaged() -> sqlite3.Error:
+    """To whoever asks, a value that can't be read is trouble with the record like any other."""
+    return sqlite3.DatabaseError("something in it is damaged")
+
+
 class State:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -36,6 +48,12 @@ class State:
         row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row[0] if row else None
 
+    def get_dict(self, key: str) -> Dict[str, object]:
+        try:
+            return _read(self.get(key), dict)
+        except (ValueError, TypeError):
+            raise _damaged() from None
+
     def set(self, key: str, value: object) -> None:
         self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, json.dumps(value) if not isinstance(value, str) else value))
 
@@ -43,11 +61,14 @@ class State:
         out: Dict[str, Entry] = {}
         for row in self.db.execute(f"SELECT {', '.join(COLUMNS)} FROM files"):
             data = dict(zip(COLUMNS, row))
-            for c in JSON_COLUMNS:
-                data[c] = json.loads(data[c]) if data[c] else ([] if c == "warnings" else {})
-            for c, conv in (("size", int), ("attempts", int), ("mtime", float), ("seconds", float)):
-                data[c] = conv(data[c] or 0)
-            data["out_size"] = int(data["out_size"]) if data["out_size"] not in (None, "", "None") else None
+            try:
+                for c in JSON_COLUMNS:
+                    data[c] = _read(data[c], list if c == "warnings" else dict)
+                for c, conv in (("size", int), ("attempts", int), ("mtime", float), ("seconds", float)):
+                    data[c] = conv(data[c] or 0)
+                data["out_size"] = int(data["out_size"]) if data["out_size"] not in (None, "", "None") else None
+            except (ValueError, TypeError):
+                raise _damaged() from None
             data["renamed"] = data["renamed"] in ("1", 1, "True", True)
             out[data["rel"]] = Entry(**data)
         return out

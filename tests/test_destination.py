@@ -597,6 +597,21 @@ def test_a_record_that_is_something_else(lib, capsys, command):
     assert code == 2 and said.startswith("gdocout: gdocout can't use its record of this copy, ") and "not a database" in said
 
 
+@pytest.mark.parametrize("command, damage", [(c, d) for c in ("copy", "report") for d in (
+    "files SET facts = '{bad'", "files SET extra = '[]'", "files SET warnings = '3'", "files SET mtime = 'soon'",
+    "meta SET value = '{bad' WHERE key = '%s'" % {"copy": "moved", "report": "summary"}[c])])
+def test_a_damaged_value_in_the_record(lib, capsys, command, damage):
+    lib.run()
+    con = sqlite3.connect(str(lib.dest / ".gdocout/state.db"))
+    con.execute("UPDATE " + damage)
+    con.commit()
+    con.close()
+    db = (lib.dest / ".gdocout/state.db").resolve()
+    assert said_by(lib, capsys, command=command) == (2, f"gdocout: gdocout can't use its record of this copy, {db} (something in it is "
+                                                     "damaged). If running the same command again doesn't help, choose a new destination.")
+    lib.expect(old=1)
+
+
 @pytest.mark.parametrize("what", ["the record", "a link page"])
 @pytest.mark.parametrize("lib", ["copied", "converted"], indirect=True)
 def test_trouble_while_saving_does_not_hide_a_ctrl_c(lib, monkeypatch, what):
