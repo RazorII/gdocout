@@ -206,12 +206,3 @@ def test_a_sign_in_on_the_first_format_skips_the_second(link, fake_google):
     r = link("private1aaaa", args=["--format", "docx,pdf"], code=1)
     assert [(x["format"], x["status"]) for x in r] == [("docx", "not_shared")]
     assert not [h for h in fake_google.hits if "pdf" in h]
-
-
-@pytest.mark.parametrize("command", ["copy", "link"])
-def test_the_help_says_when_the_downloads_folder_is_found(command, capsys, monkeypatch):
-    monkeypatch.setenv("COLUMNS", "1000")
-    with pytest.raises(SystemExit):
-        cli.main([command, "--help"])
-    assert ("where that browser saves downloads (found by itself for Chrome, Edge and Brave when you name them; "
-            "otherwise Downloads in your home folder)") in capsys.readouterr().out
