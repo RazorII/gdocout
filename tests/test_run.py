@@ -1139,6 +1139,46 @@ def test_an_edited_pdf_beside_a_deleted_word_file_stays_as_it_is(lib):
         assert "edited_copies" not in s["attention"]  # nothing new for it, so nothing to say
 
 
+def same_size(lib):
+    """The next version online, of the same size and only a placeholder here. Its contents come with the placeholder's."""
+    path = lib.src / lib.rel
+    data = path.read_bytes()
+    lib.version += 1
+    if not lib.google:
+        path.write_bytes(data.replace(b"version %d" % (lib.version - 1), b"version %d" % lib.version))
+    os.utime(path, (lib.time, lib.time))
+    assert path.stat().st_size == len(data)
+
+
+@pytest.mark.parametrize("missed", [False, True], ids=["", "missed by 0.1.4"])
+@every_route
+def test_a_new_version_of_the_same_size_is_seen_while_it_is_a_placeholder(lib, missed):
+    lib.run()
+    status, away_now = lib.row()["status"], [True]
+    same_size(lib)
+    lib.mp.setattr(inventory, "is_placeholder", lambda st: bool(away_now))
+    if missed:  # it compared sizes only, so nothing in its record changed
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(run, "_near", lambda a, b: True)
+            assert set(lib.run()["counts"]) == {status}
+    for _ in range(2):
+        assert lib.run()["counts"] == {"not_on_disk": 1} and lib.res.code == run.EXIT_OK
+        assert lib.row()["note"] == run.OLDER and set(lib.files().values()) == {1}
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(False, "it was read, but is still only a placeholder") for _ in todo])
+    lib.run(fetch_placeholders=True)
+    assert lib.row()["note"] == f"it was read, but is still only a placeholder. {run.OLDER}"
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(away_now.clear() or True, "") for _ in todo])
+    assert set(lib.run(fetch_placeholders=True)["counts"]) == {status} and run.OLDER not in lib.row()["note"]
+    lib.expect(old=2)
+
+
+def test_a_placeholder_whose_date_did_not_move_is_still_done(lib):
+    lib.run()
+    os.utime(lib.src / lib.rel, (lib.time + 1, lib.time + 1))  # rounded by a drive
+    lib.mp.setattr(inventory, "is_placeholder", lambda st: True)
+    assert lib.run()["counts"] == {"copied": 1}
+
+
 @every_route
 def test_a_deleted_copy_of_a_placeholder_is_not_called_done(lib):
     lib.run()

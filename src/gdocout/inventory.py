@@ -21,6 +21,7 @@ from .model import CONVERTED, IGNORED, NO_FORMAT, NOT_ON_DISK, PENDING, UNREADAB
 SF_DATALESS = 0x40000000  # macOS: contents live in the cloud only
 WIN_PLACEHOLDER = 0x400000 | 0x40000 | 0x1000  # RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
 
+ONLY_A_PLACEHOLDER = "only a placeholder is on this computer"
 JUNK_FILES = {".ds_store", "desktop.ini", "thumbs.db", "icon\r", ".localized", ".gdocout-partial"}
 JUNK_DIRS = {".tmp.drivedownload", ".tmp.driveupload", ".gdocout", ".trash", ".trashes", "$recycle.bin"}
 MAYBE_STUB = re.compile(r"^\.g[a-z]{2,8}$")
@@ -112,7 +113,7 @@ def classify(path: Path, rel: str, name: str) -> Entry:
         e.status = NOT_ON_DISK
         if kind_name:
             e.kind = kind_name
-        e.note = "only a placeholder is on this computer"
+        e.note = ONLY_A_PLACEHOLDER
         return e
     if not could_be_stub:
         return e

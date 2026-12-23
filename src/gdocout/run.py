@@ -44,7 +44,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from . import __version__, browser, fetch, google, inventory, placeholders, report, validate
 from .inventory import REPORT_NAME, STATE_DIR
@@ -66,6 +66,7 @@ ATTENTION = ["download_off", "not_shared", "not_found", "no_offline_format", "no
 FOLDER_HERE = "A folder already has this name, so the file is beside it: {}."
 FOLDER_MOVED = "The name of a folder was already taken in the copy, so this file is in {}."
 LEFT_ALONE = "The file that was here was changed or isn't gdocout's, so it stays as it is. The new version is beside it: {}."
+OLDER = "It changed since the last copy, but only a placeholder is on this computer. The copy still holds the older version."
 NOT_ALLOWED = (errno.EACCES, errno.EPERM, errno.EROFS)
 EXPORTS_PER_MINUTE = 140  # measured 2026-10-24 end to end on 200 files, slow start included (8 at once peaks near 220)
 
@@ -388,8 +389,8 @@ class _Run:
                     self._same_page(e, prev)  # a link page left last time stays ours
                 merged[rel] = e
                 continue
-            if e.status == NOT_ON_DISK:  # a placeholder tells its size at most
-                changed = bool(e.size) and prev.size != e.size
+            if e.status == NOT_ON_DISK:  # a placeholder tells its size and its date at most
+                changed = bool(e.size) and prev.size != e.size or bool(e.mtime) and not _near(prev.mtime, e.mtime)
             elif e.status == UNREADABLE and not e.mtime:  # nothing is known about it
                 changed = False
             else:
@@ -408,6 +409,7 @@ class _Run:
                 merged[rel] = prev
         if self.o.fetch_placeholders:
             self._fetch_placeholders(merged)
+        self._note_older(merged.values())
         self.dirs = inv.dirs
         self._move_folders(merged.values())
         self._allocate(merged.values())
@@ -773,7 +775,7 @@ class _Run:
             e.status, e.note = UNREADABLE, f"couldn't read it ({err.strerror})"
             return
         if inventory.is_placeholder(st):
-            e.status, e.note = NOT_ON_DISK, "only a placeholder is on this computer"
+            e.status, e.note = NOT_ON_DISK, inventory.ONLY_A_PLACEHOLDER
             return
         part = dst.with_name(dst.name + fetch.PARTIAL)
         try:
@@ -983,6 +985,13 @@ class _Run:
             else:
                 e.note = why
         self.o.say(f"Google Drive delivered {got} of {len(todo)}.")
+
+    def _note_older(self, entries: Iterable[Entry]) -> None:
+        """Say so where a new version is only a placeholder and the copy holds the one before it."""
+        for e in entries:
+            last = e.facts.get("last") if e.status == NOT_ON_DISK else None
+            if last and self._there(e.out_rel) and (e.mtime and not _near(last["t"], e.mtime) or not e.is_google and last["s"] != e.size):
+                e.note = OLDER if e.note == inventory.ONLY_A_PLACEHOLDER else f"{e.note.rstrip('.')}. {OLDER}"
 
     def _browser_stage(self, entries: Dict[str, Entry]) -> None:
         refused = (NOT_SHARED, DOWNLOAD_OFF)
