@@ -101,8 +101,8 @@ class Options:
     links: bool = True  # leave a small .html link page where a Google file couldn't be saved
     fetch_placeholders: bool = False  # ask Google Drive to download files that are only placeholders
     browser: Optional[str] = None  # "default", "chrome", …: download refused files through the user's signed-in browser
-    # where that browser saves downloads; unset, it's found by itself only for Chrome, Edge and Brave, and only when
-    # they're named above. Otherwise it's Downloads in the home folder.
+    # where that browser saves downloads; unset, it's found by itself for Chrome, Edge and Brave, named above or the
+    # default. Otherwise it's the system's downloads folder.
     downloads: Optional[Path] = None
     browser_timeout: float = 60.0  # seconds to wait for each browser download
     opener: Optional[Callable[[str, bool], None]] = None  # opens a URL in the browser; tests replace it

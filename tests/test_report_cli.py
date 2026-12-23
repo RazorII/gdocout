@@ -94,3 +94,28 @@ def test_a_file_that_could_not_be_downloaded_with_its_pdf(tmp_path, fake_google,
     stub(tmp_path / "Drive/A.gdoc", "forbid1aaaaaa")
     assert cli.main(["copy", str(tmp_path / "Drive"), "--dest", str(tmp_path / "Copy"), "--pdf", "also"]) == 1
     assert "\nFinished, but 1 file failed. Run the same command again to retry it.\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("command", ["copy", "link"])
+def test_the_help_says_where_downloads_are_expected(command, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "1000")
+    with pytest.raises(SystemExit):
+        cli.main([command, "--help"])
+    assert ("where that browser saves downloads (found by itself for Chrome, Edge and Brave; otherwise your system's downloads "
+            "folder)") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["found", "named by the user"])
+def test_link_names_the_folder_it_watches(tmp_path, fake_google, monkeypatch, capsys, named):
+    real_http, dl, asked = fetch.Http, tmp_path / "Downloads", []
+    dl.mkdir()
+    monkeypatch.setattr(cli.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
+    monkeypatch.setattr(cli.browser, "downloads_folder", lambda name, override=None: asked.append(name) or override or dl)
+    monkeypatch.setattr(cli.browser, "open_url", lambda *a, **kw: None)
+    monkeypatch.setattr(cli.browser, "wait_for_download", lambda *a, **kw: cli.browser.Download(None))
+    links = [f"https://docs.google.com/document/d/private{n}aaaa/edit" for n in (1, 2)]
+    code = cli.main(["link", *links, "--dest", str(tmp_path / "Saved"), "--json", "--browser", *(["--downloads", str(dl)] if named else [])])
+    out = capsys.readouterr()
+    assert code == 1 and len(json.loads(out.out)["results"]) == 2 and len(asked) == 1
+    said = f"Watching {dl} for the downloads. If your browser saves them elsewhere, stop and pass --downloads FOLDER.\n"
+    assert out.err == ("" if named else said)

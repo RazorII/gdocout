@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--no-links", action="store_true", help="don't leave a link page where a Google file couldn't be saved")
     c.add_argument("--fetch-placeholders", action="store_true", help="ask Google Drive to download files that are only placeholders on this computer (Drive must be running and signed in)")
     c.add_argument("--browser", nargs="?", const="default", choices=["default", *browser.BROWSERS], help="for files that aren't shared by link: download them through your web browser, signed in to Google with an account that can open them (recommended: the account Google Drive uses). Optionally name the browser")
-    c.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave when you name them; otherwise Downloads in your home folder)")
+    c.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave; otherwise your system's downloads folder)")
     c.add_argument("--max-workers", type=int, default=8, metavar="N", help="most downloads at once (default 8; gdocout starts lower and works up)")
     c.add_argument("--json", action="store_true", help="print the summary as JSON")
 
@@ -91,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     ln.add_argument("--pdf", choices=["also", "only"], help="also save a PDF, or only a PDF")
     ln.add_argument("--browser", nargs="?", const="default", choices=["default", *browser.BROWSERS], help="for files that aren't shared by link: download them through your web browser, signed in to Google with an account that can open them (recommended: the account Google Drive uses). Optionally name the browser")
     ln.add_argument("--account", metavar="EMAIL", default="", help="with --browser: the Google account in the browser that can open the files")
-    ln.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave when you name them; otherwise Downloads in your home folder)")
+    ln.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave; otherwise your system's downloads folder)")
     ln.add_argument("--json", action="store_true")
 
     g = sub.add_parser("gui", help="open a window in your web browser with every option")
@@ -379,8 +379,18 @@ def _export_patiently(http: fetch.Http, e: Entry, dest: Path) -> fetch.Outcome:
     return fetch.Outcome(out.signal, FAILED, note=f"gave up after 3 tries: {out.note}")
 
 
+def _watched_folder(args) -> Path:
+    """Where the browser's downloads are expected. Found once, and said once if it wasn't the user who named it."""
+    if getattr(args, "watched", None) is None:
+        args.watched = browser.downloads_folder(args.browser, args.downloads)
+        if not args.downloads:
+            print(f"Watching {args.watched} for the downloads. If your browser saves them elsewhere, stop and pass --downloads FOLDER.",
+                  file=sys.stderr, flush=True)
+    return args.watched
+
+
 def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=frozenset()) -> Dict[str, object]:
-    folder = browser.downloads_folder(args.browser, args.downloads)
+    folder = _watched_folder(args)
     url = google.as_account(google.export_url(kind, gid, fmt, key), args.account)
     before = browser.snapshot(folder)
     try:
