@@ -391,6 +391,22 @@ def test_a_locked_file_of_gdocouts_own(lib, capsys, name):
     assert lib.run()["this_run"].get("copied") is None
 
 
+def test_the_totals_are_right_in_a_report_made_after_one_that_could_not_be_written(lib, monkeypatch, capsys):
+    lib.run()
+    (lib.src / "Another.txt").write_bytes(b"version 1")
+
+    def locked(*a):
+        raise PermissionError(errno.EPERM, "Not today")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(run.report, "write", locked)
+        assert said_by(lib, capsys) == (2, "gdocout: " + KEPT.format("gdocout-report.html", "Not today"))
+    assert cli.main(["report", str(lib.dest)]) == 0
+    page = (lib.dest / "gdocout-report.html").read_text(encoding="utf-8")
+    data = json.loads(page.split('<script id="data" type="application/json">', 1)[1].split("</script>", 1)[0])
+    assert data["summary"]["counts"] == {"copied": 2} and len(data["rows"]) == 2
+
+
 @can_lock
 @pytest.mark.parametrize("lib", ["browser"], indirect=True)
 def test_a_locked_link_page_stays_this_files_page(lib):

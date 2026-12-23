@@ -337,9 +337,9 @@ class _Run:
                 self.stopped = self.pacer.stop_reason
                 code = EXIT_THROTTLED
             summary = self._summary(entries)
-            self._write_report(entries, summary)
-            self.state.set("summary", summary)
+            self.state.set("summary", summary)  # first, so that `gdocout report` has it if the report can't be written now
             self.state.commit()
+            self._write_report(entries, summary)
         except (RunError, sqlite3.Error) as err:
             err = saving_failed(self.state.path, err)
             if code == EXIT_INTERRUPTED:  # whoever pressed Ctrl-C hears about the trouble, and the exit code still says it
