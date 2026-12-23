@@ -14,7 +14,8 @@ request to the view page settles it. No cookies are kept or sent, ever.
 
 Every connection checks Google's certificate. python.org's Python for Mac comes
 without any certificates until its "Install Certificates" step has run; then
-Apple's own list is used instead. Checking is never turned off.
+Apple's own list is used instead, unless SSL_CERT_FILE or SSL_CERT_DIR names
+another one. Checking is never turned off.
 """
 
 from __future__ import annotations
@@ -78,17 +79,32 @@ def _holds_certificates(ctx: ssl.SSLContext) -> bool:
     if ctx.cert_store_stats()["x509"]:
         return True
     # A folder of certificates (common on Linux) is read only when one is needed, so it doesn't count above.
-    folder = ssl.get_default_verify_paths().capath
-    try:
-        return bool(folder) and any(re.fullmatch(r"[0-9a-f]{8}\.\d+", name) for name in os.listdir(folder))
-    except OSError:
-        return False
+    folders = os.environ.get("SSL_CERT_DIR", ssl.get_default_verify_paths().openssl_capath)
+    for folder in folders.split(os.pathsep):  # the setting can name several
+        try:
+            if any(re.fullmatch(r"[0-9a-f]{8}\.\d+", name) for name in os.listdir(folder)):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _useless_setting() -> str:
+    """Which setting left Python without certificates; empty when neither is there. An empty value counts as one:
+    with SSL_CERT_FILE="" Python looks for a file without a name, and not for its usual one."""
+    for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+        value = os.environ.get(name)
+        if value is not None:
+            what = f"points to {value}, which isn't there, can't be read or holds no certificates" if value else "is set but empty"
+            return f"{name} {what}. Correct or remove that setting, then run the same command again."
+    return ""
 
 
 def _tls_context() -> ssl.SSLContext:
-    """Python's own checking context; on a Mac whose Python holds no certificate, with Apple's list loaded."""
+    """Python's own checking context; on a Mac whose Python holds no certificate, with Apple's list loaded.
+    Not if a setting names another list: a mistyped one must be said, not replaced in silence."""
     ctx = ssl.create_default_context()
-    if sys.platform == "darwin" and not _holds_certificates(ctx):
+    if sys.platform == "darwin" and not _holds_certificates(ctx) and not _useless_setting():
         try:
             ctx.load_verify_locations(cafile=APPLE_CERTIFICATES)
         except OSError:  # ssl.SSLError is one too
@@ -133,7 +149,7 @@ class Http:
             if isinstance(why, ssl.SSLCertVerificationError):
                 r.final = True
                 if not _holds_certificates(self.tls):
-                    r.error = NO_CERTIFICATES
+                    r.error = _useless_setting() or NO_CERTIFICATES
             return r
         with resp:
             r.status = resp.status

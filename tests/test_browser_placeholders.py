@@ -316,6 +316,36 @@ LONG = "Minutes of the yearly meeting of all the members " * 5  # over 200 chara
     ("Version 1.2 (3)", "Version 12.docx", False),
     ("Minutes 2024", "Minutes 2024-11.docx", False),
     ("Minutes 2024-11", "Minutes 2024.docx", False),
+    ("Offer 10/2026", "Offer 102026.docx", True),  # the browser dropped the sign
+    ("Offer 10:2026", "Offer 102026.docx", True),
+    ("Offer 10/2026", "Offer 10_2026.docx", True),
+    ("Offer 10:2026", "Offer 10-2026.docx", True),
+    ("Offer 10/2026", "Offer 10 2026.docx", True),
+    ("Offer 10/2026", "Offer 102026 (1).docx", True),
+    ("Offer 10/2026 (2)", "Offer 102026.docx", True),
+    ("Offer 10/2026 (2)", "Offer 102026 (2).docx", True),
+    ("Offer 10/2026 (2)", "Offer 1020262.docx", False),
+    ("Offer 1/10/2026", "Offer 1102026.docx", True),
+    ("Offer 9:30/2026", "Offer 9_302026.docx", True),  # one dropped, the other replaced
+    ("Offer 10/2026", "Offer 2026.docx", False),
+    ("Offer 10/2026", "Offer 10.docx", False),
+    ("Offer 10/2026", "Offer 112026.docx", False),
+    ("Offer 10/2026", "Offer 1020261.docx", False),
+    ("Offer 10/2026", "Offer 1_02026.docx", False),
+    ("Offer 1/12", "Offer 11_2.docx", False),
+    ("Offer 2026", "Offer 102026.docx", False),
+    ("Offer 102026", "Offer 10_2026.docx", False),  # the sign was in the other document's title
+    ("Offer 102026", "Offer 2026.docx", False),
+    ("Offer 10.2026", "Offer 102026.docx", False),  # browsers keep these signs
+    ("Offer 10-2026", "Offer 102026.docx", False),
+    ("Offer 10 2026", "Offer 102026.docx", False),
+    ("Version 12", "Version 1.2.docx", False),
+    ("Version 1.2/3", "Version 1.23.docx", True),
+    ("Version 1.2/3", "Version 123.docx", False),
+    ("Minutes 2024/11", "Minutes 202411.docx", True),
+    ("Minutes 2024/11", "Minutes 2024.docx", False),
+    ("Minutes 2024", "Minutes 202411.docx", False),
+    ("Minutes 2024-11", "Minutes 202411.docx", False),
     ("Ready in 2024?", "Ready in 2024_.docx", True),
     ("Ready in 2024?", "Ready in 2024_ (1).docx", True),
     ("Report 2024", "Report 2025.docx", False),
@@ -364,6 +394,14 @@ def test_a_title_that_timed_out_is_never_taken_by_name(dl):
 def test_a_second_title_of_symbols_after_a_late_one_takes_nothing(dl):
     dl.land("_ _.docx")
     assert dl.wait("★ ❤️", late=["☆☆"]) == ["_ _.docx"]
+
+
+@pytest.mark.parametrize("count, named", [
+    (1, "a.docx"), (2, "a.docx, b.docx"), (3, "a.docx, b.docx, c.docx"),
+    (4, "a.docx, b.docx, c.docx and 1 more"), (5, "a.docx, b.docx, c.docx and 2 more")])
+def test_the_note_names_three_files_and_counts_the_rest(tmp_path, count, named):
+    note = browser.unfit_note(tmp_path, [f"{c}.docx" for c in "abcde"[:count]])
+    assert note == f"Something arrived, but gdocout can't tell whether it's this document. It's still in {tmp_path}: {named}."
 
 
 def refused(tmp_path, titles):
