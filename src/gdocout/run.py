@@ -455,7 +455,8 @@ class _Run:
             there, n = before.get(d, home), 2
             if there.rpartition("/")[0] != home.rpartition("/")[0]:  # the folder around it has moved since
                 there = home
-            blocked = self._there(there) or inventory.norm(there) in map(inventory.norm, self.moved.values())
+            path = self.dst / there  # one that can't be seen now is no reason to move the folder
+            blocked = os.path.lexists(path) and not os.path.isdir(path) or inventory.norm(there) in map(inventory.norm, self.moved.values())
             while blocked:
                 there, n = f"{home} ({n})", n + 1
                 blocked = os.path.lexists(self.dst / there) or inventory.norm(there) in used
@@ -478,8 +479,7 @@ class _Run:
 
     # -- what an earlier run left -------------------------------------------
     def _there(self, rel: str) -> bool:
-        path = self.dst / rel
-        return bool(rel) and os.path.lexists(path) and not path.is_dir()
+        return bool(rel) and not _gone(self.dst / rel) and not os.path.isdir(self.dst / rel)
 
     def _evidence(self, rel: str, facts: Dict[str, object], size: Optional[int], mtime: float) -> Dict[str, object]:
         """What to remember about the file under a name while its next version isn't there yet."""
@@ -493,7 +493,7 @@ class _Run:
         maybe = [x for x in facts.get("next") or [] if self._there(x[0])]
         if maybe:
             out["next"] = maybe
-        beside = [r for r in facts.get("beside") or [] if _stamp(self.dst / r)]
+        beside = [r for r in facts.get("beside") or [] if not _gone(self.dst / r)]
         if beside:
             out["beside"] = beside
         return out
@@ -537,7 +537,11 @@ class _Run:
         for x, rel, facts in ((None, e.out_rel, e.facts), *((x, x["o"], x.get("f") or {}) for x in e.extra.values())):
             hashes = [h for h in (facts.get("sha256") or (facts.get("last") or {}).get("h"),) if h]
             for r in facts.get("beside") or []:
-                if hashes and _is_ours(self.dst / r, hashes):
+                try:
+                    ours = hashes and _is_ours(self.dst / r, hashes)
+                except OSError:  # its folder is closed at the moment, so it stays as it was
+                    continue
+                if ours:
                     facts["beside"] = [b for b in facts["beside"] if b != r]
                     if x is None:
                         e.out_rel = r
@@ -588,7 +592,7 @@ class _Run:
         self._look_after_extras(e, e.mtime)
         for facts in (e.facts, *(x.get("f") or {} for x in e.extra.values())):
             if facts.get("beside"):
-                facts["beside"] = [r for r in facts["beside"] if _stamp(self.dst / r)]
+                facts["beside"] = [r for r in facts["beside"] if not _gone(self.dst / r)]
         self._note_missing_hashes(e)
         self._note_left_alone(e)
 
@@ -1159,7 +1163,8 @@ class _Run:
                 if e.link_rel and e.status not in (PENDING, FAILED, SKIPPED):  # its fate changed; the page would mislead
                     self._remove_page(e)
                 continue
-            if not e.link_rel:
+            first = not e.link_rel
+            if first:
                 kind = google.KINDS[e.kind]
                 parent = "" if self.o.flat else self.moved.get(e.parent, e.parent)
                 base = inventory.google_base(e)
@@ -1190,7 +1195,7 @@ class _Run:
                     raise DiskFull() from None
                 if err.errno in NOT_ALLOWED:
                     self._say_once(str(saving_failed(path, err)))
-                if not self._there(e.link_rel):  # an earlier page is still this file's
+                if not self._there(e.link_rel) or first and not os.path.exists(path):  # an earlier page is still this file's
                     e.link_rel = ""
             finally:
                 _discard(part)
@@ -1454,12 +1459,23 @@ def _discard(part: Path) -> None:
         pass
 
 
-def _stamp(path: Path) -> Tuple[int, ...]:
-    """Tells whether a file was written to: () when there's none."""
+def _gone(path: Path) -> bool:
+    """Whether there's nothing under this name. In a folder that's closed at the moment nothing can be seen, but that
+    doesn't mean it's gone."""
     try:
-        st = os.lstat(path)
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
     except OSError:
+        pass
+    return False
+
+
+def _stamp(path: Path) -> Tuple[int, ...]:
+    """Tells whether a file was written to: () when there's none. Where that can't be seen, it raises the error."""
+    if _gone(path):
         return ()
+    st = os.lstat(path)
     return st.st_size, st.st_mtime_ns
 
 

@@ -8,7 +8,7 @@ import stat
 
 import pytest
 from conftest import stub
-from test_run import EDIT, Library, every_route, quick_goodbye
+from test_run import EDIT, LEFT_ALONE, Library, every_route, quick_goodbye
 
 from gdocout import cli, fetch, report, run
 
@@ -208,6 +208,71 @@ def test_a_closed_folder_in_the_copy_fails_only_its_own_files(lib):
     os.chmod(lib.dest / "Notes", 0o755)
     assert "failed" not in lib.run()["counts"] and lib.res.code == run.EXIT_OK
     assert len(lib.files()) == 2 and (lib.dest / "Notes/Empty").is_dir()
+
+
+@can_close
+@pytest.mark.parametrize("mode", [0o000, 0o444])
+@pytest.mark.parametrize("changed", ["while it was closed", "afterwards"])
+@pytest.mark.parametrize("lib", ["copied", "converted", "extra"], indirect=True)
+def test_a_folder_that_was_closed_for_a_while_is_not_an_empty_one(lib, changed, mode):
+    """What's in it can't be seen, so nothing is known about it: not that it's gone either."""
+    name = "Notes/Plan" + os.path.splitext(lib.rel)[1]
+    (lib.src / "Notes/Deep").mkdir(parents=True)
+
+    def plan():
+        if lib.google:
+            stub(lib.src / name, "okdoc2aaaaaa")
+        else:
+            (lib.src / name).write_bytes(b"version %d" % lib.version)
+        os.utime(lib.src / name, (lib.time, lib.time))
+
+    plan()
+    lib.run()
+    names = set(lib.files())
+    os.chmod(lib.dest / "Notes", mode)
+    lib.run()
+    assert lib.res.code == run.EXIT_OK and "copied" not in lib.res.summary["this_run"]
+    if changed == "while it was closed":
+        lib.new_version()
+        plan()
+        for _ in range(2):
+            lib.run()
+            assert lib.res.code == run.EXIT_FAILED and lib.res.summary["counts"]["failed"] == 1
+    os.chmod(lib.dest / "Notes", 0o755)
+    if changed == "afterwards":
+        lib.new_version()
+        plan()
+    s = lib.run()
+    assert set(lib.files()) == names and set(lib.files().values()) == {2} and s["attention"] == {}
+    assert sorted(p.name for p in lib.dest.rglob("Deep*")) == ["Deep"]
+
+
+@can_close
+def test_an_edited_file_in_a_folder_that_was_closed_is_still_known(lib):
+    (lib.src / "Notes").mkdir()
+    (lib.src / "Notes/Plan.txt").write_bytes(b"version 1")
+    lib.run()
+    lib.edit("Notes/Plan.txt")
+    (lib.src / "Notes/Plan.txt").write_bytes(b"version 22")
+    lib.run()
+    note, attention = lib.row("Notes/Plan.txt")["note"], lib.res.summary["attention"]
+    assert note.endswith(LEFT_ALONE.format("Plan (2).txt")) and attention["edited_copies"]["count"] == 1
+    for mode in (0o000, 0o755):
+        os.chmod(lib.dest / "Notes", mode)
+        assert lib.run()["attention"] == attention and lib.row("Notes/Plan.txt")["note"] == note
+
+
+@can_close
+def test_a_link_page_that_never_was_written_is_not_remembered(lib):
+    (lib.src / "Notes").mkdir()
+    lib.run()
+    stub(lib.src / "Notes/Form.gform", "form1aaaaaaa")
+    os.chmod(lib.dest / "Notes", 0)
+    lib.run()
+    assert lib.row("Notes/Form.gform")["link_rel"] == ""
+    os.chmod(lib.dest / "Notes", 0o755)
+    lib.run()
+    assert (lib.dest / lib.row("Notes/Form.gform")["link_rel"]).is_file()
 
 
 @pytest.mark.parametrize("trouble, status, says", [
