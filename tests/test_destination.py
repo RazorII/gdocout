@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import stat
+import threading
 
 import pytest
 from conftest import stub
@@ -438,21 +439,69 @@ def test_a_quota_that_is_used_up_is_a_full_disk(lib, monkeypatch, capsys, what):
         assert json.loads((lib.dest / ".gdocout/summary.json").read_text(encoding="utf-8"))["stopped"] == FULL
 
 
+@pytest.mark.skipif(not hasattr(errno, "EDQUOT"), reason="this system has no such error")
+@pytest.mark.parametrize("lib", ["converted", "browser"], indirect=True)
+def test_a_quota_that_is_used_up_when_a_google_file_comes(lib, monkeypatch):
+    ready, looks = run._ready, [1, 2] if lib.via_browser else [1]  # Google is asked without a browser first
+
+    def used_up(path):
+        if path.name == lib.name and looks.pop() == 1:
+            raise OSError(errno.EDQUOT, "Disc quota exceeded")
+        ready(path)
+
+    monkeypatch.setattr(run, "_ready", used_up)
+    s = lib.run()
+    assert s["stopped"] == FULL and lib.res.code == run.EXIT_FAILED and "failed" not in s["counts"]
+
+
 @pytest.mark.parametrize("command", ["copy", "link"])
 @pytest.mark.parametrize("lib", ["converted"], indirect=True)
 def test_a_disk_that_fills_up_during_a_download(lib, fake_google, monkeypatch, capsys, command):
-    """It isn't the connection that broke off, so one try is enough."""
+    """It isn't the connection that broke off, so one try is enough, and nothing else would fit either."""
     real, real_http = open, fetch.Http
-    monkeypatch.setattr(fetch, "open", lambda p, *a, **kw: full() if str(p).startswith(str(lib.dest.resolve())) else real(p, *a, **kw), raising=False)
+    more = 6 if command == "copy" else 0
+    for i in range(more):
+        stub(lib.src / f"More {i}.gdoc", f"okdoc{i}bbbbbb")
     monkeypatch.setattr(cli, "_pause", lambda s: pytest.fail("tried again"))
-    if command == "copy":
-        assert lib.run()["counts"] == {"failed": 1} and lib.res.code == run.EXIT_FAILED
-        assert lib.row()["note"] == "the destination ran out of space"
-    else:
-        monkeypatch.setattr(cli.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
-        assert cli.main(["link", f"https://docs.google.com/document/d/{lib.gid}/edit", "--dest", str(lib.dest.resolve()), "--json"]) == 1
-        assert json.loads(capsys.readouterr().out)["results"][0]["note"] == "couldn't save it (No space left on device)"
-    assert len([h for h in fake_google.hits if "export" in h]) == 1 and not list(lib.dest.rglob("*-partial"))
+    with monkeypatch.context() as mp:
+        mp.setattr(fetch, "open", lambda p, *a, **kw: full() if str(p).startswith(str(lib.dest.resolve())) else real(p, *a, **kw), raising=False)
+        if command == "copy":
+            s = lib.run()
+            assert s["counts"] == {"pending": more + 1} and s["stopped"] == FULL and lib.res.code == run.EXIT_FAILED
+        else:
+            mp.setattr(cli.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
+            assert cli.main(["link", f"https://docs.google.com/document/d/{lib.gid}/edit", "--dest", str(lib.dest.resolve()), "--json"]) == 1
+            assert json.loads(capsys.readouterr().out)["results"][0]["note"] == "couldn't save it (No space left on device)"
+    asked = len([h for h in fake_google.hits if "export" in h])
+    assert 1 <= asked <= (2 if more else 1) and not list(lib.dest.rglob("*-partial"))  # a run begins with two at once
+    if more:
+        assert lib.run()["counts"] == {"converted": more + 1} and lib.res.code == run.EXIT_OK
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_what_was_on_its_way_when_the_disk_filled_up_is_kept(lib, monkeypatch):
+    """One file finds no room; the other one, already downloaded by then, is put in place and noted."""
+    stub(lib.src / "Big.gdoc", "okdoc2aaaaaa")
+    ready, export, small, no_room = run._ready, run.fetch.export, threading.Event(), threading.Event()
+
+    def full_for_big(path):
+        if path.name == "Big.docx":
+            assert small.wait(20)
+            no_room.set()
+            full()
+        ready(path)
+
+    def slow(http, e, dest, place):
+        small.set()
+        assert no_room.wait(20)
+        return export(http, e, dest, place)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(run, "_ready", full_for_big)
+        mp.setattr(run.fetch, "export", slow)
+        s = lib.run()
+    assert s["counts"] == {"converted": 1, "pending": 1} and s["stopped"] == FULL
+    assert lib.files() == {lib.name: 1} and lib.row()["facts"]["sha256"]
 
 
 def test_sqlites_own_words_for_a_full_disk(lib, monkeypatch, capsys):

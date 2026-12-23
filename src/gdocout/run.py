@@ -853,7 +853,7 @@ class _Run:
         results: "queue.Queue[tuple]" = queue.Queue()
         for it in items:
             work.put(it)
-        finished = threading.Event()
+        finished, full = threading.Event(), threading.Event()
 
         def note(*args) -> None:
             """Have the main thread save something, and wait until it has."""
@@ -890,10 +890,12 @@ class _Run:
                 except _Blocked as err:
                     out = fetch.Outcome(OK, FAILED, note=str(err))
                 except OSError as err:
-                    if err.errno in NO_ROOM:
-                        out = fetch.Outcome(OK, FAILED, note="the destination ran out of space")
-                    else:
-                        out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
+                    if err.errno in NO_ROOM:  # nothing else fits either, so Google isn't asked for the rest
+                        full.set()
+                        self.pacer.stop()
+                        work.put((e, fmt))  # back in line, where the other workers find it and stop as well
+                        return
+                    out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
                 except Exception as err:  # never lose a file's record to a surprise
                     out = fetch.Outcome(OK, FAILED, note=f"unexpected error: {err.__class__.__name__}: {err}")
                 self.pacer.release(started, out.signal, out.retry_after)
@@ -919,7 +921,7 @@ class _Run:
             while handled < len(items):
                 if self.cancel.is_set():
                     self.pacer.stop()
-                if self.pacer.stopped and all(not th.is_alive() for th in threads):
+                if self.pacer.stopped and all(not th.is_alive() for th in threads) and results.empty():
                     break
                 try:
                     got = results.get(timeout=0.5)
@@ -969,6 +971,8 @@ class _Run:
                     pass
             self.exported += handled
             self.export_seconds += time.monotonic() - t0
+        if full.is_set():
+            raise DiskFull()
 
     def _fetch_placeholders(self, merged: Dict[str, Entry]) -> None:
         todo = [e for e in merged.values() if e.status == NOT_ON_DISK and not self.o.selection.why_left_out(e)]
