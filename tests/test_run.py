@@ -1382,7 +1382,7 @@ class Streamed:
 
 @pytest.mark.parametrize("lib", ["converted"], indirect=True)
 def test_files_drive_cannot_deliver_do_not_hold_up_the_others(lib):
-    broken = [f"A {i:02}.mov" for i in range(2 * placeholders.GIVE_UP)]
+    broken = [f"A {i:02}.mov" for i in range(16)]
     for name in (*broken, *(f"B {i:02}.mov" for i in range(30))):
         (lib.src / name).write_bytes(name.encode())
     drive = Streamed(lib, broken)
@@ -1423,6 +1423,25 @@ def test_a_sample_says_that_drive_did_not_deliver(lib, capsys):
     assert capsys.readouterr().out.split("\n")[1] == says
     assert cli.main(["report", str(lib.dest)]) == 0  # from what the run saved
     assert f'"failed":"{says}"' in (lib.dest / "gdocout-report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("broken_too", [False, True], ids=["Drive is off", "only the shortcuts can't come"])
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_after_shortcuts_that_did_not_come_a_few_others_tell(lib, broken_too):
+    shortcuts, others = [f"More {i:02}.gdoc" for i in range(40)], [f"B {i:02}.mov" for i in range(40)]
+    for i, name in enumerate(shortcuts):
+        stub(lib.src / name, f"okdoc{i:02}bbbbb")
+    for name in others:
+        (lib.src / name).write_bytes(name.encode())
+    drive = Streamed(lib, [lib.rel, *shortcuts])
+    drive.running = broken_too
+    counts = lib.run(fetch_placeholders=True)["counts"]
+    first = [n for n in drive.asked if n not in others]
+    assert placeholders.GIVE_UP + placeholders.OTHERS <= len(first) <= 21
+    if broken_too:
+        assert counts == {"copied": 40, "not_on_disk": 41}
+    else:
+        assert counts == {"not_on_disk": 81} and len(drive.asked) - len(first) == placeholders.AT_ONCE
 
 
 @pytest.mark.parametrize("lib", ["converted"], indirect=True)

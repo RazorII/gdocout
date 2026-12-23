@@ -7,6 +7,7 @@ put files down when the program looks at the clock's next step, not when a real 
 import errno
 import json
 import os
+import random
 import plistlib
 import re
 import subprocess
@@ -551,8 +552,26 @@ def test_a_drive_that_delivers_nothing_is_not_asked_a_thousand_times():
     asked = []
     out = placeholders.fetch_all([(n, 0) for n in range(1000)], fetch=lambda path, size: (asked.append(path) or False, "no"))
     assert len(out) == 1000 and not any(ok for ok, _ in out)
-    assert placeholders.GIVE_UP + 5 <= len(asked) <= placeholders.GIVE_UP + 8  # five more to be sure, and three may have started already
+    enough = placeholders.GIVE_UP + placeholders.OTHERS
+    assert enough <= len(asked) <= enough + 3 and enough < 20  # three may have started already
     assert out[100][1] == placeholders.NOT_ASKED
+
+
+def test_a_drive_that_stops_is_not_asked_a_thousand_times_either():
+    """After a stretch in which one in ten came, a long row of failures says little; but there's an end to it."""
+    asked = []
+    placeholders.fetch_all([(n, 0) for n in range(1000)], fetch=lambda path, size: (asked.append(path) or len(asked) < 100 and path % 10 == 0, "no"))
+    assert 100 < len(asked) <= 110 + placeholders.GIVE_UP + 3 + placeholders.MOST
+
+
+def test_good_files_among_many_that_cannot_come_are_seldom_given_up():
+    lost = 0
+    for case in range(300):
+        r = random.Random(case)
+        good = {n for n in range(200) if r.random() < 0.2}
+        out = placeholders.fetch_all([(n, 0) for n in range(200)], workers=1, fetch=lambda path, size: (path in good, "no"))
+        lost += any(not out[n][0] for n in good)
+    assert lost < 40  # 265 with 0.1.5
 
 
 @pytest.mark.parametrize("bad", [range(8), range(50, 90), range(92, 100), range(0, 100, 2)], ids=["first", "middle", "last", "every other"])
@@ -566,7 +585,7 @@ def test_single_misses_do_not_end_the_asking():
     asked = []
     out = placeholders.fetch_all([(n, 0) for n in range(100)], workers=1,
                                  fetch=lambda path, size: (asked.append(path) or path % placeholders.GIVE_UP == 0, ""))
-    assert len(asked) == 100 and sum(ok for ok, _ in out) == 13
+    assert len(asked) == 100 and sum(ok for ok, _ in out) == 100 // placeholders.GIVE_UP
 
 
 @pytest.mark.parametrize("error, says", [

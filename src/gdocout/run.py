@@ -1030,8 +1030,11 @@ class _Run:
                    f"({_size(sum(e.size for e in todo))}) …")
         self._progress(stage="fetching placeholders", done=0, total=len(todo))
         todo.sort(key=lambda e: not e.is_google)  # the tiny ones first, on their own, so that nothing holds them up
-        results = [r for google_ones in (True, False) for r in placeholders.fetch_all(
-            [(self.src / e.rel, e.size) for e in todo if e.is_google == google_ones], stop=self.cancel.is_set)]
+        results: List[Tuple[bool, str]] = []
+        for google_ones in (True, False):
+            in_vain = 0 if any(ok for ok, _ in results) else sum(why not in ("", placeholders.NOT_ASKED) for _, why in results)
+            results += placeholders.fetch_all([(self.src / e.rel, e.size) for e in todo if e.is_google == google_ones],
+                                              stop=self.cancel.is_set, in_vain=in_vain)
         got = 0
         for e, (ok, why) in zip(todo, results):
             if ok:

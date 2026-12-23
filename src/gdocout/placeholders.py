@@ -29,7 +29,12 @@ from .inventory import is_placeholder
 
 READ_ALL = "import sys\nwith open(sys.argv[1], 'rb') as f:\n    while f.read(1 << 20):\n        pass\n"
 
-GIVE_UP = 8  # failures in a row, after which five others are tried; if they fail too, Drive isn't asked any more
+GIVE_UP = 5  # failures in a row, after which others are tried, spread over the rest
+OTHERS = 13  # that many; if they fail too, Drive isn't asked any more
+AT_ONCE = 5  # of those others, before looking whether one came
+# Where only some files came, a longer row of failures is nothing unusual: that many times the usual distance between two
+# that came, but never more than MOST. When Drive stops in the middle, each of them can take a minute.
+PATIENCE, MOST = 5, 40
 NOT_ASKED = "Google Drive didn't deliver many others, so gdocout didn't ask for this one. Is Drive running and signed in?"
 
 
@@ -59,27 +64,47 @@ def fetch_one(path: Path, size: int) -> Tuple[bool, str]:
 
 def fetch_all(items: Iterable[Tuple[Path, int]], workers: int = 4,
               fetch: Optional[Callable[[Path, int], Tuple[bool, str]]] = None,
-              stop: Callable[[], bool] = lambda: False) -> List[Tuple[bool, str]]:
-    """Ask for each file. For each, in the same order: whether it came, and why not ("" if stop() came first)."""
+              stop: Callable[[], bool] = lambda: False, in_vain: int = 0) -> List[Tuple[bool, str]]:
+    """Ask for each file. For each, in the same order: whether it came, and why not ("" if stop() came first).
+
+    `in_vain` is how many others were asked for just before, when none of them came: then a few are enough.
+    """
     fetch = fetch or fetch_one
     items, out, missed = list(items), {}, []  # missed: the failures since the last one that came
+    came: List[int] = []  # for each one that came, how many had been asked for by then
 
-    def one(i: int) -> None:
-        if len(missed) < GIVE_UP and not stop():
+    def ask(i: int) -> None:
+        if not stop():
             out[i] = ok, why = fetch(*items[i])
-            missed.clear() if ok else missed.append(why)
+            if ok:
+                missed.clear()
+                came.append(len(out))
+            else:
+                missed.append(why)
+
+    def ask_in_turn(i: int) -> None:
+        if len(missed) < GIVE_UP:
+            ask(i)
 
     def left() -> List[int]:
         return [i for i in range(len(items)) if i not in out]
 
+    def any_other_comes(ex: ThreadPoolExecutor) -> bool:
+        """Is it Drive, or only the files so far? Others tell, spread over the rest, the last one among them."""
+        before, tries = len(came), max(AT_ONCE, OTHERS - in_vain)
+        if came:
+            tries = max(OTHERS, min(MOST, PATIENCE * came[-1] // len(came)))
+        while tries > 0 and left() and not stop() and len(came) == before:
+            rest, n = left(), min(AT_ONCE, tries)
+            list(ex.map(ask, sorted({rest[k * (len(rest) - 1) // max(1, n - 1)] for k in range(n)})))
+            tries -= n
+        return len(came) > before
+
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
         while left() and not stop():
-            list(ex.map(one, left()))
-            missed.clear()
-            rest = left()  # is it Drive, or only the files so far? Five spread over the rest, the last one among them, tell
-            few = sorted({rest[k * (len(rest) - 1) // 4] for k in range(5)}) if rest else []
-            list(ex.map(one, few))
-            if few and not any(out[i][0] for i in few if i in out):
+            if came or in_vain < GIVE_UP:
+                list(ex.map(ask_in_turn, left()))
+            if not any_other_comes(ex):
                 break
             missed.clear()
     return [out.get(i, (False, "" if stop() else NOT_ASKED)) for i in range(len(items))]
