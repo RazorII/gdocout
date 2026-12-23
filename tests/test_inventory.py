@@ -25,6 +25,8 @@ def test_walk_classifies_everything(tmp_path):
     (tmp_path / "a/data.gz").write_bytes(b"\x1f\x8b")
     (tmp_path / ".DS_Store").write_bytes(b"x")
     (tmp_path / "a/~$Report.docx").write_bytes(b"x")
+    (tmp_path / "a/Report.docx.gdocout-partial").write_bytes(b"x")  # a leftover in a folder that was itself a copy once
+    (tmp_path / "a/About .gdocout-partial.txt").write_bytes(b"x")
     (tmp_path / "empty").mkdir()
     inv = inventory.walk(tmp_path)
     e = by_rel(inv)
@@ -36,6 +38,7 @@ def test_walk_classifies_everything(tmp_path):
     for plain in ("a/photo.jpg", "a/track.gpx", "a/data.gz"):
         assert (e[plain].kind, e[plain].status) == ("file", PENDING), plain
     assert e[".DS_Store"].status == IGNORED and e["a/~$Report.docx"].status == IGNORED
+    assert e["a/Report.docx.gdocout-partial"].status == IGNORED and e["a/About .gdocout-partial.txt"].status == PENDING
     assert set(inv.dirs) == {"a", "empty"}
 
 
