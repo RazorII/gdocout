@@ -285,6 +285,84 @@ def test_an_edited_file_in_a_folder_that_was_closed_is_still_known(lib):
         assert lib.run()["attention"] == attention and lib.row("Notes/Plan.txt")["note"] == note
 
 
+NOTES_PAGE = "Notes/Plan (Google Docs link).html"
+
+
+def with_a_page_in_notes(lib, of_013=False):
+    stub(lib.src / "Notes/Plan.gdoc", "private1aaaa")
+    os.utime(lib.src / "Notes/Plan.gdoc", (lib.time, lib.time))
+    lib.run()
+    page = lib.dest / NOTES_PAGE
+    if of_013:
+        forget(lib, "page")
+        page.write_bytes(page.read_bytes().replace(b"gdocout " + run.__version__.encode(), b"gdocout 0.1.3"))
+    return page
+
+
+@can_close
+@pytest.mark.parametrize("of_013", [False, True], ids=["now", "0.1.3"])
+@pytest.mark.parametrize("why", ["the file came", "the original is gone"])
+@pytest.mark.parametrize("mode", [0o000, 0o555])
+def test_a_link_page_in_a_closed_folder_goes_later(lib, why, mode, of_013):
+    page, plan = with_a_page_in_notes(lib, of_013), lib.src / "Notes/Plan.gdoc"
+    os.chmod(page.parent, mode)
+    if why == "the original is gone":
+        plan.unlink()
+    else:
+        stub(plan, "okdoc2aaaaaa")
+    for _ in range(2):
+        lib.run()
+    os.chmod(page.parent, 0o755)
+    assert page.exists()
+    lib.run()
+    assert not page.exists() and lib.res.code == run.EXIT_OK
+    assert (lib.dest / "Notes/Plan.docx").exists() is (why == "the file came")
+
+
+@can_close
+def test_a_link_page_in_a_closed_folder_stays_if_the_user_wrote_on_it(lib):
+    page = with_a_page_in_notes(lib)
+    page.write_bytes(EDIT)
+    (lib.src / "Notes/Plan.gdoc").unlink()
+    for mode in (0o000, 0o755, 0o755):
+        os.chmod(page.parent, mode)
+        lib.run()
+    assert page.read_bytes() == EDIT
+
+
+@can_close
+def test_a_new_link_page_is_not_taken_for_the_one_that_has_to_go(lib):
+    page, plan = with_a_page_in_notes(lib), lib.src / "Notes/Plan.gdoc"
+    os.chmod(page.parent, 0)
+    plan.unlink()
+    lib.run()
+    stub(plan, "private1aaaa")
+    lib.run()
+    os.chmod(page.parent, 0o755)
+    for _ in range(2):
+        lib.run()
+        assert [p.name for p in page.parent.glob("Plan*")] == [page.name] and lib.row("Notes/Plan.gdoc")["link_rel"] == NOTES_PAGE
+
+
+@can_close
+@pytest.mark.parametrize("edited", [False, True], ids=["nobody touched it", "the user wrote on it"])
+def test_a_page_of_013_first_met_in_a_closed_folder(lib, edited, monkeypatch):
+    page = with_a_page_in_notes(lib, of_013=True)
+    if edited:
+        page.write_bytes(page.read_bytes() + EDIT)
+    before = page.read_bytes()
+    os.chmod(page.parent, 0)
+    for _ in range(2):
+        lib.run()
+    os.chmod(page.parent, 0o755)
+    monkeypatch.setattr(run.time, "strftime", lambda f: "2027-01-01")
+    lib.run()
+    assert (page.read_bytes() == before) is edited and (b"2027-01-01" in page.read_bytes()) is not edited
+    stub(lib.src / "Notes/Plan.gdoc", "okdoc2aaaaaa")
+    lib.run()
+    assert page.exists() is edited and (lib.dest / "Notes/Plan.docx").exists()
+
+
 @can_close
 def test_a_link_page_that_never_was_written_is_not_remembered(lib):
     (lib.src / "Notes").mkdir()

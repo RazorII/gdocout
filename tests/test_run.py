@@ -1483,19 +1483,61 @@ def test_an_extra_format_from_the_browser_leaves_that_name_free_too(lib):
     assert (lib.dest / "Report.pdf").read_bytes() == b"the ordinary one"
 
 
-@pytest.mark.parametrize("lib", ["converted"], indirect=True)
-def test_a_link_page_stays_while_drive_is_off(lib):
+def form_page(lib):
+    """A form, its link page, and a Drive that isn't running and has freed the form's shortcut file."""
     form, page = lib.src / "Form.gform", lib.dest / "Form (Google Forms link).html"
     stub(form, "form1aaaaaaa")
+    os.utime(form, (lib.time, lib.time))
     lib.run()
-    assert page.exists()
+    assert b"open?id=form1aaaaaaa" in page.read_bytes()
     drive = Streamed(lib)
     drive.running = False
-    os.utime(form, (lib.time + 5000, lib.time + 5000))
-    assert lib.run()["counts"] == {"converted": 1, "not_on_disk": 1} and page.exists()
+    return form, page, drive
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_a_link_page_stays_while_drive_is_off(lib):
+    form, page, drive = form_page(lib)
+    for _ in range(2):
+        assert lib.run()["counts"] == {"converted": 1, "not_on_disk": 1} and page.exists()
     drive.running = True
     assert lib.run()["counts"] == {"converted": 1, "no_offline_format": 1} and page.exists()
     assert len(list(lib.dest.glob("Form*"))) == 1
+
+
+@pytest.mark.parametrize("new, edited", [("form2aaaaaaa", False), ("form1aaaaaaa", False), ("form2aaaaaaa", True)],
+                         ids=["another document", "the same one, changed", "with the user's words on the page"])
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_no_link_page_points_to_another_document_while_drive_is_off(lib, new, edited):
+    """A placeholder's time says that it's another file, but not which one. So the page goes, and comes back with Drive."""
+    form, page, drive = form_page(lib)
+    if edited:
+        lib.edit(page.name, b"<p>who to ask about it</p>")
+    stub(form, new)
+    os.utime(form, (lib.time + 5000, lib.time + 5000))
+    drive.free()
+    for _ in range(2):
+        assert lib.run()["counts"] == {"converted": 1, "not_on_disk": 1} and page.exists() is edited
+    drive.running = True
+    for _ in range(2):
+        lib.run()
+        assert [p.name for p in lib.dest.glob("Form*")] == [page.name]
+        assert page.read_bytes() == b"<p>who to ask about it</p>" if edited else f"open?id={new}".encode() in page.read_bytes()
+        drive.free()  # nothing new, so the page stays
+        drive.running = False
+
+
+@pytest.mark.parametrize("lib", ["browser"], indirect=True)
+def test_no_link_page_points_to_another_document_before_its_turn(lib):
+    """The new document's shortcut can be read, but this run is only a sample."""
+    lib.signed_in = False
+    lib.run()
+    assert b"private1aaaa" in (lib.dest / PAGE).read_bytes()
+    run.copy_library(options(lib.src, lib.dest, lib.fake, recheck=True, limit=0))
+    assert lib.row()["status"] == "pending" and (lib.dest / PAGE).exists()  # still the same one
+    stub(lib.src / lib.rel, "okdoc2aaaaaa")
+    run.copy_library(options(lib.src, lib.dest, lib.fake, limit=0))
+    assert lib.row()["status"] == "pending" and not (lib.dest / PAGE).exists()
 
 
 @pytest.mark.parametrize("lib", ["copied"], indirect=True)

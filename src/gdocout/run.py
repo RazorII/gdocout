@@ -21,8 +21,10 @@ besides what a file is like: "last", what gdocout last put under this name (h:
 SHA-256, s: size, t: time), kept while a newer version isn't there yet; "next",
 the names and hashes of files about to be put in place, saved before that's done,
 so a run killed right after it leaves nothing unknown; "beside", the files that
-were left alone; "page", the hashes of the link page; and "ro", that gdocout made
-the copy read-only because its original was.
+were left alone; "page", the hashes of the link page; "undated", for a page 0.1.3
+left where it can't be read yet, the hash of its text without the date; "unsure",
+that the page may be about another document than the one that has the name now;
+and "ro", that gdocout made the copy read-only because its original was.
 """
 
 from __future__ import annotations
@@ -300,6 +302,8 @@ class _Run:
         self.names: Set[str] = set()
         # Folder -> where it is in the copy, for those that couldn't have their own name.
         self.moved: Dict[str, str] = state.get_dict("moved")
+        # Link pages that have to go, but are in a folder that's closed at the moment, and what's known about them.
+        self.old_pages: Dict[str, Dict[str, object]] = state.get_dict("old_pages")
         self.every = opts.progress_every or (5.0 if sys.stderr.isatty() else 30.0)
         self.live: Dict[str, object] = {"stage": "looking", "done": 0, "total": 0}
         self.said: Set[str] = set()
@@ -399,16 +403,18 @@ class _Run:
             if prev is not None:
                 self._take_back(prev)
                 if prev.link_rel:
-                    prev.facts["page"] = self._page_hashes(prev)
+                    self._know_page(prev)
             if prev is not None and e.status in (NOT_ON_DISK, UNREADABLE) and not e.is_google:
                 e.kind = prev.kind  # it couldn't be looked into, so it still counts as what it was
+            if prev is not None and prev.link_rel and not e.gid and (prev.kind != e.kind or _looks_changed(e, prev)):
+                prev.facts["unsure"] = True
             if prev is None or not prev.out_rel or prev.kind != e.kind:
                 if prev is not None:
                     self._same_page(e, prev)  # a link page left last time stays ours
                 merged[rel] = e
                 continue
             if e.status == NOT_ON_DISK:  # a placeholder tells its size and its date at most
-                changed = bool(e.size) and prev.size != e.size or bool(e.mtime) and not _near(prev.mtime, e.mtime)
+                changed = _looks_changed(e, prev)
             elif e.status == UNREADABLE and not e.mtime:  # nothing is known about it
                 changed = False
             else:
@@ -423,6 +429,8 @@ class _Run:
                 self._look_after(prev)
         for rel, prev in old.items():
             if rel not in new and prev.status not in (IGNORED, LINK):
+                if prev.link_rel:
+                    self._know_page(prev)
                 prev.status, prev.note = SOURCE_GONE, "It was in the folder during an earlier run, but isn't any more."
                 merged[rel] = prev
         self._fetch_placeholders(merged)
@@ -579,22 +587,30 @@ class _Run:
 
     def _same_page(self, e: Entry, prev: Entry) -> None:
         e.link_rel = prev.link_rel
-        if "page" in prev.facts:
-            e.facts["page"] = prev.facts["page"]
+        for k in PAGE_FACTS:
+            if k in prev.facts and not (k == "unsure" and e.gid):  # with an ID, the page itself tells
+                e.facts[k] = prev.facts[k]
 
-    def _page_hashes(self, e: Entry) -> List[str]:
-        """The hashes a file's link page can have if nobody changed it. 0.1.3 noted none: its page has to say what it
-        said then, but for the version and the date."""
+    def _know_page(self, e: Entry) -> None:
+        """Note the hashes a file's link page can have if nobody changed it. 0.1.3 noted none: its page has to say what it
+        said then, but for the version and the date. As long as its folder is closed, that has to wait."""
         if "page" in e.facts:
-            return e.facts["page"]
-        if e.status in LINK_FOR and e.gid:
-            try:
-                data = (self.dst / e.link_rel).read_bytes()
-                if _undated(data.decode("utf-8")) == _undated(_link_page(e)):
-                    return [hashlib.sha256(data).hexdigest()]
-            except (OSError, ValueError):
-                pass
-        return []
+            return
+        if "undated" not in e.facts:
+            e.facts["undated"] = _text_hash(_undated(_link_page(e))) if e.status in LINK_FOR and e.gid else ""
+        hashes = self._hashes_of_undated(e.link_rel, e.facts["undated"])
+        if hashes is not None:
+            e.facts["page"] = hashes
+            del e.facts["undated"]
+
+    def _hashes_of_undated(self, rel: str, undated: object) -> Optional[List[str]]:
+        """The hash of a page if it says this, but for the version and the date; None if it can't be read at the moment."""
+        try:
+            data = (self.dst / rel).read_bytes()
+        except OSError as err:
+            return None if err.errno in NOT_ALLOWED else []
+        same = _text_hash(_undated(data.decode("utf-8", "replace"))) == undated
+        return [hashlib.sha256(data).hexdigest()] if same else []
 
     def _again(self, x: Dict[str, object], mtime: float) -> Dict[str, object]:
         return {"o": x["o"], "st": PENDING, "f": self._evidence(x["o"], x.get("f") or {}, x.get("s"), mtime)}
@@ -743,7 +759,7 @@ class _Run:
         """Note what a file is like now, and never lose what's known about the one that's there."""
         x = None if fmt is None else e.extra[fmt]
         before = e.facts if x is None else x.get("f") or {}
-        facts = {**facts, **{k: before[k] for k in ("last", "next", "beside", "page") if k in before}}
+        facts = {**facts, **{k: before[k] for k in ("last", "next", "beside", *PAGE_FACTS) if k in before}}
         if placed:
             facts.pop("last", None)
             facts.pop("next", None)
@@ -1229,6 +1245,7 @@ class _Run:
         The copied folder then still shows the file, says why it's missing and links to it.
         A file that converts on a later run gets its link page removed.
         """
+        self._remove_old_pages({inventory.norm(e.link_rel) for e in entries.values() if e.link_rel})
         taken = {inventory.norm(e.out_rel) for e in entries.values() if e.out_rel}
         taken |= {inventory.norm(e.link_rel) for e in entries.values() if e.link_rel}
         taken |= {inventory.norm(x["o"]) for e in entries.values() for x in e.extra.values()}
@@ -1241,6 +1258,8 @@ class _Run:
             if e.status not in LINK_FOR or not e.gid:
                 if e.link_rel and e.status not in (PENDING, FAILED, SKIPPED, NOT_ON_DISK):  # its fate changed; the page would mislead
                     self._remove_page(e)
+                elif e.link_rel and self._about_another(e):
+                    self._remove_page(e, keep_edited=True)
                 continue
             first = not e.link_rel
             if first:
@@ -1265,6 +1284,7 @@ class _Run:
                 if _is_ours(path, e.facts.get("page") or []) is None:  # the user wrote something on it
                     continue
                 e.facts["page"] = [*([_sha256(path)] if path.exists() else []), hashlib.sha256(data).hexdigest()]
+                e.facts.pop("unsure", None)
                 self.state.save([e])
                 self.state.commit()
                 os.replace(part, path)
@@ -1279,15 +1299,50 @@ class _Run:
             finally:
                 _discard(part)
 
-    def _remove_page(self, e: Entry) -> None:
-        """Take the link page away, unless the user wrote something on it."""
+    def _about_another(self, e: Entry) -> bool:
+        """Whether a link page points to another document than the one that has its name now, or may do so. The page says
+        which one it is, but a placeholder can't be asked: there it's enough that its size or time changed."""
+        if not e.gid:
+            return bool(e.facts.get("unsure"))
         try:
-            if _is_ours(self.dst / e.link_rel, e.facts.get("page") or []):
-                (self.dst / e.link_rel).unlink()
-        except OSError:
-            pass
+            m = re.search(rb"open\?id=([\w-]+)", (self.dst / e.link_rel).read_bytes())
+        except OSError:  # its folder is closed at the moment, so a later run finds out
+            return False
+        return bool(m) and m.group(1) != e.gid.encode()
+
+    def _remove_page(self, e: Entry, keep_edited: bool = False) -> None:
+        """Take the link page away, unless the user wrote something on it. In a closed folder, a later run does that."""
+        page = {k: e.facts[k] for k in ("page", "undated") if k in e.facts}
+        gone = self._unlink_page(e.link_rel, page)
+        if gone is None:
+            self.old_pages[e.link_rel] = page
+            self.state.set("old_pages", self.old_pages)
+        elif keep_edited and not gone:
+            return
         e.link_rel = ""
-        e.facts.pop("page", None)
+        for k in PAGE_FACTS:
+            e.facts.pop(k, None)
+
+    def _unlink_page(self, rel: str, page: Dict[str, object]) -> Optional[bool]:
+        """True: it's gone. False: the user wrote something on it, so it stays. None: it can't be removed at the moment."""
+        hashes = page["page"] if "page" in page else self._hashes_of_undated(rel, page.get("undated"))
+        if hashes is None:
+            return None
+        try:
+            ours = _is_ours(self.dst / rel, hashes)
+            if ours:
+                (self.dst / rel).unlink()
+        except OSError:
+            return None
+        return ours is not None
+
+    def _remove_old_pages(self, in_use: Set[str]) -> None:
+        """Take away what couldn't be removed in an earlier run. A name that a file's page has again is that page's."""
+        left = {rel: page for rel, page in self.old_pages.items()
+                if inventory.norm(rel) not in in_use and self._unlink_page(rel, page) is None}
+        if left != self.old_pages:
+            self.old_pages = left
+            self.state.set("old_pages", left)
 
     # -- summary ------------------------------------------------------------
     def _summary(self, entries: Dict[str, Entry]) -> Dict[str, object]:
@@ -1361,10 +1416,15 @@ def _names(e: Entry) -> List[str]:
 
 
 LINK_FOR = {NO_FORMAT, DOWNLOAD_OFF, NOT_SHARED}
+PAGE_FACTS = ("page", "undated", "unsure")
 
 
 def _undated(page: str) -> str:
     return re.sub(r"Left by gdocout \S+ on [\d-]+", "", page.replace("\r\n", "\n"))
+
+
+def _text_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _link_page(e: Entry) -> str:
@@ -1569,6 +1629,11 @@ def _read_only(path: Path) -> bool:
 
 def _near(a: float, b: float) -> bool:
     return bool(a) and bool(b) and abs(a - b) <= 2.0  # some drives round times to 2 seconds
+
+
+def _looks_changed(e: Entry, prev: Entry) -> bool:
+    """For an original that can't be read: a placeholder tells its size and its date at most."""
+    return bool(e.size) and prev.size != e.size or bool(e.mtime) and not _near(prev.mtime, e.mtime)
 
 
 def _is_ours(path: Path, hashes: List[str], last: Optional[Dict[str, object]] = None) -> Optional[Tuple[int, ...]]:

@@ -36,6 +36,9 @@ def failed_note(summary: Dict[str, object]) -> str:
     return f"Finished, but {what} failed. Run the same command again to retry {them}."
 
 
+NOT_SHOWN = {"sha256", "last", "next", "beside", "page", "undated", "unsure", "ro"}  # all but the first are run.py's own
+
+
 def rows(entries: List[Entry]) -> List[Dict[str, object]]:
     out = []
     for e in sorted(entries, key=lambda e: e.rel.casefold()):
@@ -54,7 +57,7 @@ def rows(entries: List[Entry]) -> List[Dict[str, object]]:
         if e.note:
             row["n"] = e.note
         if e.facts:
-            row["f"] = {k: v for k, v in e.facts.items() if k not in ("sha256", "last", "next", "beside", "page", "ro")}  # the last five are run.py's
+            row["f"] = {k: v for k, v in e.facts.items() if k not in NOT_SHOWN}
             if "sha256" in e.facts:
                 row["h"] = e.facts["sha256"]
         if e.warnings:
