@@ -281,7 +281,8 @@ class Job:
     def status(self) -> Dict[str, object]:
         with self.lock:
             return {"running": self.running, "live": dict(self.live), "log": self.log[-40:], "summary": self.summary,
-                    "code": self.code, "error": self.error, "command": self.command}
+                    "failed": run.failed_note(self.summary) if self.summary else "", "code": self.code, "error": self.error,
+                    "command": self.command}
 
 
 def start_job(job: Job, form: Dict[str, object]) -> Dict[str, object]:

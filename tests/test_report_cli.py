@@ -3,7 +3,7 @@ import json
 import pytest
 from conftest import stub
 
-from gdocout import cli, fetch, report
+from gdocout import cli, fetch, report, run
 from gdocout.model import Entry
 
 
@@ -68,3 +68,29 @@ def test_output_survives_an_old_windows_encoding(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_utf8_output", lambda: None)  # without the fix, the same run crashes
     with pytest.raises(UnicodeEncodeError):
         run_with_old_style_stdout()
+
+
+SUMMARY = {"finished": True, "stopped": "", "counts": {"copied": 3}, "extra_formats": {}, "attention": {}, "report": "/c/r.html"}
+
+
+@pytest.mark.parametrize("change, first_line", [
+    ({}, "Done."),
+    ({"counts": {"copied": 3, "failed": 1}}, "Finished, but 1 file failed. Run the same command again to retry it."),
+    ({"counts": {"copied": 3, "failed": 1}, "extra_formats": {"converted": 4, "failed": 2}},
+     "Finished, but 3 files failed. Run the same command again to retry them."),
+    ({"finished": False, "counts": {"failed": 1}, "extra_formats": {"pending": 1}},  # a PDF waits for its Word file
+     "Finished, but 1 file failed. Run the same command again to retry it."),
+    ({"finished": False, "counts": {"failed": 1, "pending": 5}}, "Not finished yet: run the same command again to continue."),
+    ({"finished": False, "stopped": "No room.", "counts": {"failed": 1}}, "Stopped. No room."),
+], ids=["done", "a file", "both", "a file and its PDF", "a sample", "stopped"])
+def test_the_first_line_says_how_it_ended(capsys, change, first_line):
+    cli.print_summary({**SUMMARY, **change})
+    assert capsys.readouterr().out.split("\n")[1] == first_line
+
+
+def test_a_file_that_could_not_be_downloaded_with_its_pdf(tmp_path, fake_google, monkeypatch, capsys):
+    real_http = fetch.Http
+    monkeypatch.setattr(run.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
+    stub(tmp_path / "Drive/A.gdoc", "forbid1aaaaaa")
+    assert cli.main(["copy", str(tmp_path / "Drive"), "--dest", str(tmp_path / "Copy"), "--pdf", "also"]) == 1
+    assert "\nFinished, but 1 file failed. Run the same command again to retry it.\n" in capsys.readouterr().out

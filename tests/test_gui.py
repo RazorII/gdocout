@@ -224,3 +224,17 @@ def test_icon_is_in_the_report_and_survives_a_tricky_name(tmp_path):
     html = out.read_text(encoding="utf-8")
     data = html.split('<script id="data" type="application/json">', 1)[1].split("</script>", 1)[0]
     assert json.loads(data)["rows"][0]["p"] == "__GDOCOUT_ICON__.txt" and html.count("<svg") == 1
+
+
+@pytest.mark.parametrize("failed, says", [(0, ""), (2, "Finished, but 2 files failed. Run the same command again to retry them.")])
+def test_the_window_says_that_something_failed(failed, says):
+    job = gui.Job()
+    assert job.status()["failed"] == ""
+    job.summary = {"finished": True, "stopped": "", "counts": {"converted": 2}, "extra_formats": {"failed": failed}}
+    assert job.status()["failed"] == says
+
+
+def test_the_page_shows_it():
+    from importlib import resources
+    page = resources.files("gdocout").joinpath("gui.html").read_text(encoding="utf-8")
+    assert 's.failed ? "Finished" : S.finished ? "Done" : "Stopped"' in page and "S.stopped || s.failed));" in page

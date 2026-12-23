@@ -341,7 +341,7 @@ class _Run:
             if code == EXIT_INTERRUPTED:  # whoever pressed Ctrl-C hears about the trouble, and the exit code still says it
                 err.code = code
             raise err from None
-        if code == EXIT_OK and summary["counts"].get(FAILED):
+        if code == EXIT_OK and (summary["counts"].get(FAILED) or summary["extra_formats"].get(FAILED)):
             code = EXIT_FAILED
         self._progress(stage="done", code=code)
         return RunResult(code, summary)
@@ -1215,6 +1215,16 @@ class _Run:
             "with_warnings": sum(1 for e in all_entries if e.warnings),
             "attention": _attention(all_entries, dst=self.dst),
         }
+
+
+def failed_note(summary: Dict[str, object]) -> str:
+    """How a run ended in which everything had its turn, but something failed; "" for any other end."""
+    counts = summary["counts"]
+    n = counts.get(FAILED, 0) + (summary.get("extra_formats") or {}).get(FAILED, 0)
+    if not n or summary["stopped"] or counts.get(PENDING):
+        return ""
+    what, them = ("1 file", "it") if n == 1 else (f"{n} files", "them")
+    return f"Finished, but {what} failed. Run the same command again to retry {them}."
 
 
 def _attention(entries: List[Entry], examples: int = 10, skip: tuple = (), dst: Optional[Path] = None) -> Dict[str, object]:

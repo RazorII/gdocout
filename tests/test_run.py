@@ -12,7 +12,7 @@ import zipfile
 import pytest
 from conftest import make_docx, stub
 
-from gdocout import fetch, inventory, placeholders, run
+from gdocout import cli, fetch, inventory, placeholders, run
 from gdocout.pacing import Pacer
 from gdocout.selection import Selection
 
@@ -1029,6 +1029,22 @@ def test_a_deleted_extra_format_comes_back_only_if_asked_for(lib):
     assert lib.files() == {"Report.docx": 2}
     lib.run()
     lib.expect(old=2)
+
+
+@pytest.mark.parametrize("lib", ["extra"], indirect=True)
+def test_an_extra_format_that_failed_is_a_failure(lib, capsys):
+    real = lib.fake.answer
+    lib.fake.answer = lambda path: (403, "text/html", b"<title>Not now</title>") if "format=pdf" in path else real(path)
+    s = lib.run()
+    assert lib.res.code == run.EXIT_FAILED and s["finished"]
+    cli.print_summary(s)
+    said = capsys.readouterr().out
+    assert said.split("\n")[1] == "Finished, but 1 file failed. Run the same command again to retry it." and "Done." not in said
+    lib.fake.answer = real
+    s = lib.run()
+    assert lib.res.code == run.EXIT_OK
+    cli.print_summary(s)
+    assert capsys.readouterr().out.split("\n")[1] == "Done."
 
 
 @pytest.mark.parametrize("lib", ["extra"], indirect=True)
