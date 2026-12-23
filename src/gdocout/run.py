@@ -457,6 +457,10 @@ class _Run:
             self._move(e)
         self.names |= {inventory.norm(n) for n in (REPORT_NAME, STATE_DIR, *self.dirs, *self.moved.values())}
         self.names |= {inventory.norm(n) for e in entries for n in _names(e)}
+        for e in entries:  # no name given out later in this run is that of an ordinary file that isn't here yet
+            if e.status == NOT_ON_DISK and not e.is_google and not e.out_rel:
+                folder = "" if self.o.flat else self.moved.get(e.parent, e.parent)
+                self.names.add(inventory.norm(f"{folder}/{e.name}" if folder else e.name))
 
     # -- a folder whose name a file has -------------------------------------
     def _move_folders(self, entries) -> None:

@@ -1306,6 +1306,35 @@ def test_an_ordinary_file_that_is_not_here_yet_keeps_its_name(lib):
 
 
 @pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_a_new_version_beside_an_edited_one_leaves_that_name_free_too(lib):
+    lib.run()
+    (lib.src / "Report (2).docx").write_bytes(b"the ordinary one")
+    drive = Streamed(lib)
+    edited = make_docx("my own words")
+    (lib.dest / "Report.docx").write_bytes(edited)
+    lib.new_version()
+    drive.free()
+    lib.run()
+    lib.run(fetch_placeholders=True)
+    assert {p.name for p in lib.dest.glob("Report*")} == {"Report.docx", "Report (2).docx", "Report (3).docx"}
+    assert (lib.dest / "Report (2).docx").read_bytes() == b"the ordinary one" and (lib.dest / "Report.docx").read_bytes() == edited
+
+
+@pytest.mark.parametrize("lib", ["browser"], indirect=True)
+def test_an_extra_format_from_the_browser_leaves_that_name_free_too(lib):
+    lib.signed_in = False
+    lib.run()  # refused, so it has no name in the copy yet
+    (lib.src / "Report.pdf").write_bytes(b"the ordinary one")
+    drive = Streamed(lib)
+    drive.away.discard((lib.src / lib.rel).stat().st_ino)
+    lib.signed_in = True
+    lib.run(formats=WORD_AND_PDF)
+    lib.run(formats=WORD_AND_PDF, fetch_placeholders=True)
+    assert {p.name for p in lib.dest.glob("Report*")} == {"Report.docx", "Report.pdf", "Report (from Google Docs).pdf"}
+    assert (lib.dest / "Report.pdf").read_bytes() == b"the ordinary one"
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
 def test_a_link_page_stays_while_drive_is_off(lib):
     form, page = lib.src / "Form.gform", lib.dest / "Form (Google Forms link).html"
     stub(form, "form1aaaaaaa")
