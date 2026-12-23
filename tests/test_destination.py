@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import threading
@@ -11,7 +12,7 @@ import pytest
 from conftest import stub
 from test_run import EDIT, LEFT_ALONE, WORD_AND_PDF, Away, Library, every_route, in_place, quick_goodbye
 
-from gdocout import cli, fetch, report, run
+from gdocout import cli, fetch, inventory, placeholders, report, run
 
 pytestmark = pytest.mark.usefixtures(quick_goodbye.__name__)
 
@@ -354,6 +355,45 @@ def test_a_new_link_page_is_not_taken_for_the_one_that_has_to_go(lib):
     for _ in range(2):
         lib.run()
         assert [p.name for p in page.parent.glob("Plan*")] == [page.name] and lib.row("Notes/Plan.gdoc")["link_rel"] == NOTES_PAGE
+
+
+@can_close
+def test_a_link_page_that_a_file_has_again_is_not_the_one_that_has_to_go(lib):
+    """The run that wanted to remove it was killed right after noting that, and now the original is back, as a placeholder."""
+    page, plan = with_a_page_in_notes(lib), lib.src / "Notes/Plan.gdoc"
+    plan.rename(lib.src.parent / "aside")
+    stub(lib.src / "Z.gdoc", "private2aaaa")
+    os.chmod(page.parent, 0o555)
+    lib.killed(after_pages=True)
+    os.chmod(page.parent, 0o755)
+    (lib.src.parent / "aside").rename(plan)
+    lib.mp.setattr(inventory, "is_placeholder", lambda st: st.st_ino == plan.stat().st_ino)
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo, **_: [(False, "") for _ in todo])
+    for _ in range(2):
+        assert lib.run()["counts"]["not_on_disk"] == 1 and page.exists() and lib.row("Notes/Plan.gdoc")["link_rel"] == NOTES_PAGE
+
+
+@can_close
+def test_the_place_of_a_folder_is_remembered_inside_a_closed_one(lib):
+    """It can't be seen while its original is a file, but it isn't gone, so no new folder gets it."""
+    inner = lib.src / "Notes/P"
+    inner.parent.mkdir()
+    inner.write_bytes(b"the file")
+    lib.run()
+    inner.unlink()
+    inner.mkdir()
+    (inner / "a.txt").write_bytes(b"a")
+    lib.run()
+    shutil.rmtree(inner)
+    inner.write_bytes(b"the file")
+    os.chmod(lib.dest / "Notes", 0)
+    lib.run()
+    os.chmod(lib.dest / "Notes", 0o755)
+    (lib.src / "Notes/P (2)").mkdir()
+    (lib.src / "Notes/P (2)/a.txt").write_bytes(b"another a")
+    for _ in range(2):
+        lib.run()
+        assert lib.files() == {lib.name: 1, "Notes/P": b"the file", "Notes/P (2)/a.txt": b"a", "Notes/P (2) (2)/a.txt": b"another a"}
 
 
 @can_close

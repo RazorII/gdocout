@@ -1127,7 +1127,8 @@ def test_a_folder_goes_back_to_the_place_where_its_files_are(lib, why):
         it.now("folder")
     for _ in range(2):
         assert it.run() == {"P": b"the file", **in_place("P (2)")}
-        assert not {"copied", "converted"} & set(lib.res.summary["this_run"])
+        this_run = lib.res.summary["this_run"]
+        assert not {"copied", "converted"} & set(this_run) and this_run["extra_formats"] == {}
         assert lib.row("P/a.txt")["note"] == FOLDER_MOVED.format("P (2)")
 
 
@@ -1155,7 +1156,7 @@ def test_a_folder_that_has_its_own_name_again_keeps_it(lib):
     assert {k: v for k, v in it.run().items() if not k.startswith("elsewhere/")} == want
     (lib.dest / "elsewhere").rename(lib.dest / "P (2)")
     for _ in range(2):
-        assert it.run() == {**want, **in_place("P (2)")}
+        assert it.run() == {**want, **in_place("P (2)")} and lib.row("P/Deep/b.txt")["out_rel"] == "P/Deep/b.txt"
 
 
 def test_folders_that_differ_only_in_case_get_different_places(tmp_path, fake_google):
@@ -1812,6 +1813,34 @@ def test_a_file_of_the_users_own_is_not_called_the_older_version(lib):
 
 
 @every_route
+def test_a_file_of_the_users_own_with_the_old_size_is_not_called_the_older_version(lib):
+    """Only its contents tell. They're read, and aren't gdocout's."""
+    lib.run()
+    lib.edit(data=(lib.dest / lib.name).read_bytes()[::-1])
+    lib.new_version()
+    if lib.extra:
+        (lib.dest / "Report.docx").unlink()
+    for _ in range(2):
+        assert not noted(lib)
+
+
+@every_route
+def test_a_copy_that_is_only_a_placeholder_is_not_downloaded_for_the_note(lib):
+    """The copy is in a cloud folder. Its time says it may be another file, but reading it would download it."""
+    lib.run()
+    lib.new_version()
+    if lib.extra:
+        (lib.dest / "Report.docx").unlink()
+    copy, read, sha256 = lib.dest / lib.name, [], run._sha256
+    os.utime(copy, (1_750_000_000, 1_750_000_000))
+    lib.mp.setattr(run, "_sha256", lambda p: read.append(p.name) or sha256(p))
+    lib.mp.setattr(inventory, "is_placeholder", lambda st: st.st_ino in {p.stat().st_ino for p in (copy, lib.src / lib.rel)})
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo, **_: [(False, "") for _ in todo])
+    for _ in range(2):
+        assert lib.run()["counts"] == {"not_on_disk": 1} and run.OLDER in lib.row()["note"] and read == []
+
+
+@every_route
 def test_a_file_of_the_users_own_is_not_called_the_older_version_after_a_killed_run(lib):
     lib.killed()
     lib.edit()
@@ -1829,6 +1858,19 @@ def test_the_older_version_beside_an_edited_file_gets_the_note_after_a_killed_ru
     assert not noted(lib)
     lib.new_version()
     assert noted(lib) and lib.files() == {"Report.txt": EDIT, "Report (2).txt": 2}
+
+
+def test_an_old_version_is_no_news_when_the_newest_is_beside_it(lib):
+    lib.run()
+    first, time = (lib.dest / lib.name).read_bytes(), lib.time
+    lib.edit()
+    lib.new_version()
+    lib.killed()
+    lib.edit(data=first, time=time)  # the user takes the edit back
+    for _ in range(2):
+        assert not noted(lib) and lib.files() == {"Report.txt": 1, "Report (2).txt": 2}
+    lib.new_version()
+    assert noted(lib)
 
 
 @pytest.mark.parametrize("lib", ["extra", "browser extra"], indirect=True)
