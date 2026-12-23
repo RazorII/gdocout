@@ -205,7 +205,7 @@ def _apply_selection(entries, sel: Selection) -> None:
     if not sel.active:
         return
     for e in entries:
-        if e.status in (IGNORED, LINK, SOURCE_GONE) or e.status in DONE:
+        if e.status in (IGNORED, SOURCE_GONE) or e.status in DONE:
             continue
         why = sel.why_left_out(e)
         if why:

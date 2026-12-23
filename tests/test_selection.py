@@ -1,6 +1,6 @@
 import pytest
 
-from gdocout.model import Entry
+from gdocout.model import LINK, Entry
 from gdocout.selection import Selection, parse_types, read_list, type_matches
 
 
@@ -60,6 +60,15 @@ def test_copy_and_convert_switches():
     assert Selection(copy=False).why_left_out(F("a.pdf"))
     assert Selection(copy=False).why_left_out(G("a.gdoc", "document")) is None
     assert Selection(convert=False).why_left_out(G("a.gdoc", "document"))
+
+
+def test_links_follow_the_rules_about_names_only():
+    link = Entry("Work/Books.pdf", "file", ".pdf", status=LINK)
+    for by_type in ({"only": ["images"]}, {"skip": ["pdf", ".pdf"]}, {"copy": False}, {"convert": False}):
+        assert Selection(**by_type).why_left_out(link) is None
+    assert Selection(exclude=["work/"]).why_left_out(link) and Selection(exclude=["*.jpg"]).why_left_out(link) is None
+    assert Selection(include=["Home/"]).why_left_out(link) and Selection(include=["books*"]).why_left_out(link) is None
+    assert Selection(files={"work/other"}).why_left_out(link) and Selection(files={"work"}, only=["images"]).why_left_out(link) is None
 
 
 def test_files_from_list(tmp_path):

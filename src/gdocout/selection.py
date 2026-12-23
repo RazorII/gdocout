@@ -126,9 +126,10 @@ class Selection:
 
     def why_left_out(self, e: Entry) -> Optional[str]:
         """None when the file is in; otherwise the rule that left it out, in plain words."""
+        known = e.status != LINK  # nobody knows the type of what's behind a link, so only names and folders count
         if e.is_google and not self.convert:
             return "Google files weren't downloaded in this run"
-        if not e.is_google and not self.copy:
+        if known and not e.is_google and not self.copy:
             return "ordinary files weren't copied in this run"
         if self.files is not None and not _in_list(e.rel, self.files):
             return "not in the list of files to copy"
@@ -137,6 +138,8 @@ class Selection:
                 return f"left out by the rule {p!r}"
         if self.include and not any(_pattern_matches(e.rel, p) for p in self.include):
             return "doesn't match the folders or names chosen"
+        if not known:
+            return None
         for t in self.skip:
             if type_matches(e, t):
                 return f"its type ({t}) was left out"

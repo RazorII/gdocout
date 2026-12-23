@@ -303,6 +303,24 @@ def test_a_shortcut_is_named_and_not_followed(library, tmp_path, fake_google, ca
     assert not {"link", "source_gone"} & set(s["counts"]) and (dest / "Work/broken.pdf").read_bytes() == b"here now"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_shortcut_can_be_left_out_by_its_name(library, tmp_path, fake_google):
+    os.symlink(tmp_path, library / "Books")
+    os.symlink(tmp_path / "nothing.pdf", library / "Work/broken.pdf")
+
+    def go(**choice):
+        s = run.copy_library(options(library, tmp_path / "Copy", fake_google, selection=Selection(**choice))).summary
+        return (s["attention"].get("link") or {}).get("examples")
+
+    both = ["Books", "Work/broken.pdf"]
+    assert go(only=["google-docs"], skip=["pdf"], copy=False) == both
+    for choice, left in (({"exclude": ["books"]}, both[1:]), ({"include": ["Books"]}, both[:1]), ({"files": {"old"}}, None)):
+        assert go(**choice) == left
+        by_status = run.scan(library, selection=Selection(**choice))["by_status"]
+        assert by_status.get("link", 0) == len(left or [])
+    assert go() == both
+
+
 def test_the_pages_know_every_status_that_needs_attention():
     page = resources.files("gdocout").joinpath("report_template.html").read_text(encoding="utf-8")
     assert f"const ATTN = new Set({json.dumps(run.ATTENTION, separators=(',', ':'))});" in page
