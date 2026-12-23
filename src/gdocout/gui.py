@@ -313,7 +313,7 @@ def start_job(job: Job, form: Dict[str, object]) -> Dict[str, object]:
                 job.summary, job.code = res.summary, res.code
         except run.RunError as e:
             with job.lock:
-                job.error, job.code = str(e), run.EXIT_USAGE
+                job.error, job.code = str(e), e.code
         except Exception as e:  # shown in the page rather than lost in a terminal
             with job.lock:
                 job.error, job.code = f"{e.__class__.__name__}: {e}", run.EXIT_FAILED

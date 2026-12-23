@@ -22,11 +22,15 @@ class State:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
         self.db = sqlite3.connect(str(path))
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
-        cols = ", ".join(f"{c} TEXT" if c not in ("size", "attempts") else f"{c} INTEGER" for c in COLUMNS if c != "rel")
-        self.db.execute(f"CREATE TABLE IF NOT EXISTS files (rel TEXT PRIMARY KEY, {cols})")
-        self.db.commit()
+        try:
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+            cols = ", ".join(f"{c} TEXT" if c not in ("size", "attempts") else f"{c} INTEGER" for c in COLUMNS if c != "rel")
+            self.db.execute(f"CREATE TABLE IF NOT EXISTS files (rel TEXT PRIMARY KEY, {cols})")
+            self.db.commit()
+        except sqlite3.Error:
+            self.db.close()
+            raise
 
     def get(self, key: str) -> Optional[str]:
         row = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
@@ -69,5 +73,9 @@ class State:
         self.db.commit()
 
     def close(self) -> None:
-        self.db.commit()
+        """What has to last is committed before; an error here would only hide the one that ended the run."""
+        try:
+            self.db.commit()
+        except sqlite3.Error:
+            pass
         self.db.close()

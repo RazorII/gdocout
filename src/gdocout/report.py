@@ -60,8 +60,19 @@ def write(path: Path, entries: List[Entry], summary: Dict[str, object]) -> Path:
     }
     blob = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     template = resources.files("gdocout").joinpath("report_template.html").read_text(encoding="utf-8")
-    html = template.replace("/*__GDOCOUT_DATA__*/{}", blob)
+    return save(path, template.replace("/*__GDOCOUT_DATA__*/{}", blob))
+
+
+def save(path: Path, text: str) -> Path:
+    """Write a file whole or not at all: what was there stays until the new one is finished."""
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(html, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     return path

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -137,7 +138,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                              native_picker=not args.no_native_picker)
     except (run.RunError, UsageError) as e:
         print(f"gdocout: {e}", file=sys.stderr)
-        return run.EXIT_USAGE
+        return getattr(e, "code", run.EXIT_USAGE)
     return run.EXIT_USAGE
 
 
@@ -253,15 +254,21 @@ def print_summary(s: Dict[str, object]) -> None:
 def _report(args) -> int:
     dest = args.dest.expanduser().resolve()
     db = dest / STATE_DIR / "state.db"
-    if not db.exists():
+    if not os.path.exists(db):
         raise run.RunError(f"{args.dest} has no gdocout run in it.")
-    st = State(db)
     try:
-        entries = list(st.load().values())
-        summary = json.loads(st.get("summary") or "{}")
-    finally:
-        st.close()
-    out = report.write(dest / REPORT_NAME, entries, summary)
+        st = State(db)
+        try:
+            entries = list(st.load().values())
+            summary = json.loads(st.get("summary") or "{}")
+        finally:
+            st.close()
+    except sqlite3.Error as err:
+        raise run.saving_failed(db, err) from None
+    try:
+        out = report.write(dest / REPORT_NAME, entries, summary)
+    except OSError as err:
+        raise run.saving_failed(dest / REPORT_NAME, err) from None
     print(json.dumps({"report": str(out), "files": len(entries)}) if args.json else f"Report: {out}")
     return 0
 

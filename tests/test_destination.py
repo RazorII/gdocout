@@ -7,10 +7,16 @@ import sqlite3
 import stat
 
 import pytest
-from test_run import EDIT, Library, quick_goodbye  # noqa: F401
+from conftest import stub
+from test_run import EDIT, Library, every_route, options, quick_goodbye  # noqa: F401
 
-from gdocout import run
+from gdocout import cli, report, run
 
+FULL = "The destination ran out of space. Free some up, then run the same command again to continue."
+KEPT = "couldn't replace {} in the copy ({}). If it's locked, unlock it, then run the same command again."
+CLOSED = "gdocout can't write into {} ({}). Check its permissions, then run the same command again."
+
+can_close = pytest.mark.skipif(os.name == "nt" or not os.geteuid(), reason="a folder's mode doesn't stop Windows or root")
 can_lock = pytest.mark.skipif(not hasattr(os, "chflags"), reason="only macOS and BSD lock files like Finder does")
 
 
@@ -112,6 +118,15 @@ def test_a_read_only_copy_of_an_older_version_is_replaced_while_the_original_is_
     lib.expect(old=2)
 
 
+def test_a_copy_the_user_made_read_only_stays(lib, like_windows):
+    lib.run()
+    read_only(lib.dest / lib.name)
+    lib.new_version()
+    s = lib.run()
+    lib.expect(old=1)
+    assert s["counts"] == {"failed": 1} and not (lib.dest / lib.name).stat().st_mode & stat.S_IWRITE
+
+
 def test_a_read_only_copy_the_user_edited_stays(lib, like_windows):
     original, copy = lib.src / lib.rel, lib.dest / lib.name
     read_only(original)
@@ -134,3 +149,260 @@ def forget(lib, *names):
         con.execute("UPDATE files SET facts = ? WHERE rel = ?", (json.dumps(facts), rel))
     con.commit()
     con.close()
+
+
+# -- one file, or one folder --
+
+@can_lock
+@every_route
+def test_a_locked_copy_fails_by_itself_and_the_original_is_not_blamed(lib):
+    (lib.src / "Another.txt").write_bytes(b"version 1")
+    lib.run()
+    lock(lib.dest / lib.name)
+    lib.new_version()
+    (lib.src / "Another.txt").write_bytes(b"version 22")
+    for _ in range(2):  # and the next run tries again
+        for p in lib.dl.iterdir():
+            p.unlink()
+        s = lib.run()
+        why = lib.row()["extra"]["pdf"] if lib.extra else {"st": lib.row()["status"], "n": lib.row()["note"]}
+        said = KEPT.format(lib.name, os.strerror(errno.EPERM))
+        if lib.via_browser:
+            said += f" The download is still in {lib.dl}."
+            assert len(list(lib.dl.iterdir())) == 1
+        assert why["st"] == "failed" and why["n"] == said
+        assert lib.files()[lib.name] == 1 and lib.files()["Another.txt"] == 22
+        assert lib.res.code == run.EXIT_FAILED or lib.extra and "extra_failed" in s["attention"]
+    os.chflags(lib.dest / lib.name, 0)
+    for p in lib.dl.iterdir():
+        p.unlink()
+    lib.run()
+    (lib.dest / "Another.txt").unlink()
+    lib.expect(old=2)
+
+
+@can_close
+@pytest.mark.parametrize("lib", ["copied", "converted", "browser"], indirect=True)
+def test_a_closed_folder_in_the_copy_fails_only_its_own_files(lib):
+    (lib.src / "Notes").mkdir()
+    lib.run()
+    os.chmod(lib.dest / "Notes", 0o555)
+    name = "Notes/Plan" + os.path.splitext(lib.rel)[1]
+    if lib.google:
+        stub(lib.src / name, lib.gid if lib.via_browser else "okdoc2aaaaaa")
+    else:
+        (lib.src / name).write_bytes(b"a plan")
+    (lib.src / "Notes/Empty").mkdir()
+    lib.new_version()
+    asked, said = len(lib.fake.hits), []
+    real = run.copy_library
+    lib.mp.setattr(run, "copy_library", lambda o: real(run.replace(o, say=said.append)))
+    s = lib.run()
+    closed = CLOSED.format((lib.dest / "Notes").resolve(), os.strerror(errno.EACCES))
+    assert lib.row(name)["status"] == "failed" and lib.row(name)["note"] == closed
+    assert s["counts"]["failed"] == 1 and lib.res.code == run.EXIT_FAILED and said.count(closed) == 1
+    assert lib.files() == {lib.name: 2}
+    assert lib.via_browser or not [h for h in lib.fake.hits[asked:] if "okdoc2" in h]  # Google isn't bothered for nothing
+    os.chmod(lib.dest / "Notes", 0o755)
+    assert "failed" not in lib.run()["counts"] and lib.res.code == run.EXIT_OK
+    assert len(lib.files()) == 2 and (lib.dest / "Notes/Empty").is_dir()
+
+
+@pytest.mark.parametrize("trouble, status, says", [
+    ("opening the original", "unreadable", "permission denied (Not today)"),
+    ("reading the original", "unreadable", "permission denied (Not today)"),
+    ("writing the copy", "failed", "gdocout can't write into {dest} (Not today). Check its permissions"),
+], ids=["opening", "reading", "writing"])
+def test_reading_and_writing_are_told_apart(lib, trouble, status, says):
+    real, original = open, str(lib.src.resolve() / lib.rel)
+
+    def no(*a):
+        raise PermissionError(errno.EACCES, "Not today")
+
+    def fake_open(path, *a, **kw):
+        is_original = str(path) == original
+        if trouble == ("opening the original" if is_original else "writing the copy") and "Report" in str(path):
+            no()
+        f = real(path, *a, **kw)
+        return Unwilling(f, no) if is_original and trouble == "reading the original" else f
+
+    lib.mp.setattr(run, "open", fake_open, raising=False)
+    s = lib.run()
+    assert s["counts"] == {status: 1} and lib.row()["note"].startswith(says.format(dest=lib.dest.resolve()))
+    assert lib.files() == {}
+
+
+class Unwilling:
+    """An open file that can't be read."""
+
+    def __init__(self, file, read):
+        self.file, self.read = file, read
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.file.close()
+
+
+# -- the whole destination --
+
+def said_by(lib, capsys, *args, command="copy"):
+    """What the command says, and its exit code."""
+    where = [str(lib.src), "--dest", str(lib.dest)] if command == "copy" else [str(lib.dest)]
+    code = cli.main([command, *where, *args])
+    out = capsys.readouterr()
+    assert "Traceback" not in out.err
+    return code, out.err.strip().splitlines()[-1]
+
+
+@can_close
+@pytest.mark.parametrize("before", ["never copied", "copied"])
+def test_a_closed_destination(lib, capsys, before):
+    if before == "copied":
+        lib.run()
+        lib.new_version()
+    lib.dest.mkdir(exist_ok=True)
+    os.chmod(lib.dest, 0o555)
+    closed = (2, "gdocout: " + CLOSED.format(lib.dest.resolve(), os.strerror(errno.EACCES)))
+    assert said_by(lib, capsys) == closed
+    if before == "copied":
+        assert said_by(lib, capsys, command="report") == closed
+        assert lib.files() == {lib.name: 1}
+
+
+@can_close
+def test_a_destination_in_a_closed_folder(lib, capsys):
+    (lib.src.parent / "Shelf").mkdir(mode=0o555)
+    lib.dest = lib.src.parent / "Shelf/a/b"
+    assert said_by(lib, capsys) == (2, "gdocout: " + CLOSED.format((lib.src.parent / "Shelf").resolve(), os.strerror(errno.EACCES)))
+
+
+@can_close
+@pytest.mark.parametrize("mode", [0o555, 0o000])
+def test_a_closed_folder_around_the_record(lib, capsys, mode):
+    lib.run()
+    os.chmod(lib.dest / ".gdocout", mode)
+    code, said = said_by(lib, capsys)
+    assert code == 2 and said.startswith("gdocout: gdocout can't write into ") and said.endswith(
+        "Check its permissions, then run the same command again.")
+
+
+@can_lock
+@pytest.mark.parametrize("name", ["gdocout-report.html", ".gdocout/files.jsonl", ".gdocout/summary.json"])
+def test_a_locked_file_of_gdocouts_own(lib, capsys, name):
+    lib.run()
+    lib.new_version()
+    lock(lib.dest / name)
+    assert said_by(lib, capsys) == (2, "gdocout: " + KEPT.format(name.split("/")[-1], os.strerror(errno.EPERM)))
+    lib.expect(old=2)  # the files are done, and the record says so
+    assert not list(lib.dest.rglob("*.tmp"))
+    os.chflags(lib.dest / name, 0)
+    assert lib.run()["this_run"].get("copied") is None
+
+
+@can_lock
+@pytest.mark.parametrize("lib", ["browser"], indirect=True)
+def test_a_locked_link_page_stays_this_files_page(lib):
+    lib.signed_in = False
+    lib.run()
+    page = "Report (Google Docs link).html"
+    lock(lib.dest / page)
+    for _ in range(2):
+        assert lib.run()["counts"] == {"not_shared": 1} and lib.res.code == run.EXIT_OK
+        assert lib.row()["link_rel"] == page and [p.name for p in lib.dest.glob("*link*")] == [page]
+
+
+def full(*a, **kw):
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def full_from(monkeypatch, what):
+    """No room any more for this, and for nothing after it."""
+    write, mkdir, save = report.Path.write_text, run.Path.mkdir, run.State.save
+    if what == "the report":
+        monkeypatch.setattr(report.Path, "write_text", lambda p, *a, **kw: full() if "report" in p.name else write(p, *a, **kw))
+    elif what == "the manifest":
+        monkeypatch.setattr(report.Path, "write_text", lambda p, *a, **kw: full() if "jsonl" in p.name else write(p, *a, **kw))
+    elif what == "a link page":
+        monkeypatch.setattr(run.Path, "write_bytes", full)
+    elif what == "a folder":
+        monkeypatch.setattr(run.Path, "mkdir", lambda p, *a, **kw: full() if p.name == "Notes" else mkdir(p, *a, **kw))
+    else:
+        left = [{"the record at first": 0, "the record later": 1}[what]]
+
+        def save_until_full(self, entries):
+            if left[0] <= 0:
+                raise sqlite3.OperationalError("database or disk is full")
+            left[0] -= 1
+            save(self, entries)
+
+        monkeypatch.setattr(run.State, "save", save_until_full)
+
+
+@pytest.mark.parametrize("what", ["the report", "the manifest", "a link page", "a folder", "the record at first", "the record later"])
+def test_a_full_disk(lib, fake_google, monkeypatch, capsys, what):
+    (lib.src / "Notes").mkdir()
+    stub(lib.src / "Form.gform", "form1aaaaaaa")
+    with monkeypatch.context() as mp:
+        full_from(mp, what)
+        assert said_by(lib, capsys) == (1, "gdocout: " + FULL)
+        assert not list(lib.dest.rglob("*.tmp")) + list(lib.dest.rglob("*-partial"))
+    assert said_by(lib, capsys)[0] == 0
+    assert lib.files()[lib.name] == 1 and (lib.dest / "Notes").is_dir() and len(list(lib.dest.glob("Form*"))) == 1
+
+
+def test_sqlites_own_words_for_a_full_disk(lib, monkeypatch, capsys):
+    """The other tests act it out; here SQLite itself runs out of pages, and says so as it does for a disk."""
+    for i in range(300):
+        (lib.src / f"{i} {'long name ' * 15}.txt").write_bytes(b"x")
+    init = run.State.__init__
+
+    def small(self, path):
+        init(self, path)
+        self.db.execute("PRAGMA max_page_count = 8")
+
+    monkeypatch.setattr(run.State, "__init__", small)
+    assert said_by(lib, capsys) == (1, "gdocout: " + FULL)
+
+
+@pytest.mark.parametrize("why, says", [
+    ("attempt to write a readonly database", CLOSED),
+    ("database is locked", "{} is in use ({}). If gdocout is already working on this copy, let it finish, then run the same command again."),
+    ("disk I/O error", "gdocout can't use its record of this copy, {} ({}). If running the same command again doesn't help, choose a new destination."),
+], ids=["read-only", "in-use", "other"])
+def test_other_trouble_with_the_record(lib, monkeypatch, capsys, why, says):
+    def refuse(self, entries):
+        raise sqlite3.OperationalError(why)
+
+    monkeypatch.setattr(run.State, "save", refuse)
+    where = (lib.dest / ".gdocout").resolve()
+    assert said_by(lib, capsys) == (2, "gdocout: " + says.format(where if says == CLOSED else where / "state.db", why))
+
+
+@pytest.mark.parametrize("command", ["copy", "report"])
+def test_a_record_that_is_something_else(lib, capsys, command):
+    lib.run()
+    for p in (lib.dest / ".gdocout").glob("state.db*"):
+        p.unlink()
+    (lib.dest / ".gdocout/state.db").write_bytes(b"not a record at all " * 100)
+    code, said = said_by(lib, capsys, command=command)
+    assert code == 2 and said.startswith("gdocout: gdocout can't use its record of this copy, ") and "not a database" in said
+
+
+@pytest.mark.parametrize("what", ["the record", "a link page"])
+@pytest.mark.parametrize("lib", ["copied", "converted"], indirect=True)
+def test_trouble_while_saving_does_not_hide_a_ctrl_c(lib, monkeypatch, what):
+    stub(lib.src / "Form.gform", "form1aaaaaaa")
+
+    def ctrl_c(*a, **kw):
+        full_from(monkeypatch, "the record at first" if what == "the record" else what)
+        raise KeyboardInterrupt
+
+    if lib.google:  # it comes when the download is done and not saved yet
+        monkeypatch.setattr(run._Run, "_progress", lambda self, **kw: ctrl_c() if kw.get("done") else None)
+    else:
+        monkeypatch.setattr(run._Run, "_copy_one", ctrl_c)
+    with pytest.raises(run.RunError) as e:
+        lib.run()
+    assert e.value.code == run.EXIT_INTERRUPTED and str(e.value) == FULL
