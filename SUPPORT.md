@@ -9,7 +9,8 @@ An issue is public. Leave out Google links and file IDs (anyone with the link ca
 ## Known and planned
 
 - **An edit you made online can be missed when you run the same copy again.** gdocout fetches a Google file again only if its shortcut file on your computer changed, and Google doesn't say whether Drive updates that file after every edit. Meanwhile, delete the file from the copy and run the same command again, or copy into a new folder.
-- **Your browser saves downloads somewhere else.** `--browser` reads the folder from Chrome, Edge and Brave when you name them. For any other browser, or without a name, it expects `Downloads` in your home folder. Meanwhile, pass `--downloads FOLDER`. Planned: found by itself.
+- **Your browser saves downloads somewhere else.** gdocout finds the folder by itself for Chrome, Edge and Brave, also when one of them is your default browser and you don't name it. For any other browser it expects your system's own downloads folder. If you changed it there, pass `--downloads FOLDER`.
+- **A Google file you edited in the copy can get a second one beside it although nothing changed online.** This happens when the date of its shortcut file moves. Google's downloads differ every time, so gdocout can't tell that nothing changed. Your version stays; delete the one you don't need.
 - **On Linux and in private windows, a document renamed in Google a moment ago may not be picked up through the browser**, because gdocout can go only by its name there. It says which file it left in your downloads folder. Meanwhile, give the document's shortcut file (`.gdoc`, `.gsheet` or `.gslides`) the new name and run the same command again.
 - **The browser route is slow**, about ten files a minute, one at a time. Files shared by link don't need it.
-- **Claude Cowork hasn't been tested.**
+- **Claude Cowork hasn't been tested**, and gdocout isn't made for it. See [Where it runs](README.md#where-it-runs).

@@ -85,7 +85,7 @@ gdocout never handles a Google password, API key or browser cookie.
 
 - **On its own**, from a terminal or `gdocout gui`, on macOS, Windows or Linux.
 - **Claude Code** with the plugin: everything.
-- **Claude Cowork**: the plugin installs, but Cowork runs commands in its own Linux virtual machine with only the folders you attach and filtered network access. The copy can work there (attach the Drive folder and the destination, and allow docs.google.com and googleusercontent.com in Cowork's network setting); the window, the browser route and placeholder handling need your computer itself and don't. Not tested.
+- **Claude Cowork**: not tested, and gdocout isn't made for it. Cowork runs its commands in a separate environment, for most tasks on Anthropic's servers. gdocout isn't installed there, and your Drive folder can be reached only through Claude Desktop. Use Claude Code or `gdocout gui` instead.
 
 ## How fast, and Google's limits
 
@@ -122,7 +122,7 @@ Older files shared by link before Google's 2021 security update carry a *resourc
 | Code | Meaning |
 |---|---|
 | 0 | finished: everything that could be saved was saved |
-| 1 | finished, but some files failed (`copy` retries them on the next run), or a `link` wasn't converted |
+| 1 | finished, but some files or extra formats failed (`copy` retries them on the next run), or a `link` wasn't converted |
 | 2 | a problem with the request: paths, permissions, a destination in use for another folder, an unknown type or format |
 | 5 | Google kept refusing downloads from this connection, so the copy stopped with everything so far saved; run the same command later, an hour or more, to continue |
 | 130 | stopped by hand; the same command continues |
@@ -131,8 +131,7 @@ Older files shared by link before Google's 2021 security update carry a *resourc
 
 Nothing here has a date yet.
 
-- A tested answer for Claude Cowork. The plugin installs there, but nobody has tried a copy in it yet.
-- Finding the downloads folder of your default browser by itself. Today `--browser` without a name expects `Downloads` in your home folder.
+- A tested answer for Claude Cowork. Nobody has tried gdocout in it yet.
 
 Smaller things you can run into today are in SUPPORT.md's [Known and planned](SUPPORT.md#known-and-planned).
 
