@@ -637,3 +637,20 @@ def test_a_destination_inside_a_file(lib, capsys, inside):
     lib.dest = wall / inside
     assert said_by(lib, capsys) == (2, f"gdocout: {wall.resolve()} exists and isn't a folder.")
     assert wall.read_bytes() == b"mine"
+
+
+@pytest.mark.parametrize("command", ["copy", "link"])
+@pytest.mark.parametrize("inside", ["", "Backup/Copy"])
+def test_a_drive_that_is_not_connected(lib, monkeypatch, capsys, command, inside):
+    volumes = lib.src.parent.resolve() / "Volumes"
+    (volumes / "Here").mkdir(parents=True)
+    monkeypatch.setattr(run, "VOLUMES", volumes)
+    monkeypatch.setattr(run.sys, "platform", "darwin")
+    first = str(lib.src) if command == "copy" else "https://example.com/not-a-google-link"
+    assert cli.main([command, first, "--dest", str(volumes / "USB" / inside)]) == 2
+    assert capsys.readouterr().err == f"gdocout: {volumes / 'USB'} isn't there. Connect the drive, then run the same command again.\n"
+    assert [p.name for p in volumes.iterdir()] == ["Here"]
+    if command == "copy":
+        assert cli.main(["copy", first, "--dest", str(volumes / "Here/Backup")]) == 0
+        monkeypatch.setattr(run.sys, "platform", "linux")  # there it's a folder like any other
+        assert cli.main(["copy", first, "--dest", str(volumes / "USB/Backup")]) == 0

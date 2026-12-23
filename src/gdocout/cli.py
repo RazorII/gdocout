@@ -281,6 +281,7 @@ def _report(args) -> int:
 def _link(args) -> int:
     formats = parse_formats(args.format, args.pdf, allow_bare=True)
     dest = args.dest.expanduser().resolve()
+    run.check_drive(dest)
     try:
         dest.mkdir(parents=True, exist_ok=True)
     except FileExistsError as e:  # Windows says this about a file further up the path too, and names that file

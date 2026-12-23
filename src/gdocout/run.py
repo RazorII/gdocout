@@ -149,6 +149,16 @@ def _readable_dir(path: Path, what: str) -> None:
         raise RunError(f"{path} isn't a folder.") from None
 
 
+VOLUMES = Path("/Volumes")  # where a Mac puts every drive that's connected
+
+
+def check_drive(dst: Path) -> None:
+    """On a Mac, a drive that isn't connected has no folder there, and making one would only hide that."""
+    drive = next((p for p in (dst, *dst.parents) if p.parent == VOLUMES), None)
+    if sys.platform == "darwin" and drive and not os.path.lexists(drive):
+        raise RunError(f"{drive} isn't there. Connect the drive, then run the same command again.")
+
+
 def check_paths(source: Path, dest: Path) -> Tuple[Path, Path]:
     src = source.expanduser().resolve()
     dst = dest.expanduser().resolve()
@@ -161,6 +171,7 @@ def check_paths(source: Path, dest: Path) -> Tuple[Path, Path]:
         raise RunError("The destination can't contain the folder being copied. Choose a separate, empty folder.")
     if os.path.exists(dst) and not os.path.isdir(dst):
         raise RunError(f"{dest} exists and isn't a folder.")
+    check_drive(dst)
     above = next((p for p in dst.parents if os.path.lexists(p)), None)
     if above and not os.path.isdir(above):
         raise RunError(f"{above} exists and isn't a folder.")
