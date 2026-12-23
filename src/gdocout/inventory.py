@@ -26,6 +26,7 @@ JUNK_FILES = {".ds_store", "desktop.ini", "thumbs.db", "icon\r", ".localized"}
 JUNK_ENDING = ".gdocout-partial"  # half-written files of gdocout's own; in the copy, every run clears them away
 JUNK_DIRS = {".tmp.drivedownload", ".tmp.driveupload", ".gdocout", ".trash", ".trashes", "$recycle.bin"}
 MAYBE_STUB = re.compile(r"^\.g[a-z]{2,8}$")
+UNKNOWN_STUBS = {".gvid"}  # Google Vids: Google's for certain, so a placeholder counts as such without a look inside
 
 REPORT_NAME = "gdocout-report.html"
 STATE_DIR = ".gdocout"
@@ -112,8 +113,8 @@ def classify(path: Path, rel: str, name: str) -> Entry:
     could_be_stub = kind_name is not None or (MAYBE_STUB.match(ext_l) and st.st_size <= google.STUB_MAX_BYTES)
     if is_placeholder(st):
         e.status = NOT_ON_DISK
-        if kind_name:
-            e.kind = kind_name
+        if kind_name or ext_l in UNKNOWN_STUBS and could_be_stub:
+            e.kind = kind_name or "unknown"
         e.note = ONLY_A_PLACEHOLDER
         return e
     if not could_be_stub:

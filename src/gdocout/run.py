@@ -404,7 +404,7 @@ class _Run:
                 self._take_back(prev)
                 if prev.link_rel:
                     self._know_page(prev)
-            if prev is not None and e.status in (NOT_ON_DISK, UNREADABLE) and not e.is_google:
+            if prev is not None and e.status in (NOT_ON_DISK, UNREADABLE) and (not e.is_google or e.kind == "unknown" and prev.out_rel):
                 e.kind = prev.kind  # it couldn't be looked into, so it still counts as what it was
             if prev is not None and prev.link_rel and not e.gid and (prev.kind != e.kind or _looks_changed(e, prev)):
                 prev.facts["unsure"] = True

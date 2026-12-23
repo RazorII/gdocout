@@ -1540,6 +1540,21 @@ def test_no_link_page_points_to_another_document_before_its_turn(lib):
     assert lib.row()["status"] == "pending" and not (lib.dest / PAGE).exists()
 
 
+def test_a_google_vids_shortcut_is_fetched_like_the_others(lib):
+    stub(lib.src / "Film.gvid", "vid1aaaaaaaa")
+    (lib.src / "Mine.gvid").write_bytes(b"something else of that name")
+    drive = Streamed(lib)
+    drive.away.discard((lib.src / lib.rel).stat().st_ino)
+    for _ in range(2):
+        drive.running = True
+        assert lib.run()["counts"] == {"copied": 2, "no_offline_format": 1}
+        assert (lib.dest / "Film (Google file link).html").exists() and (lib.dest / "Mine.gvid").read_bytes() == b"something else of that name"
+        assert set(drive.asked) <= {"Film.gvid", "Mine.gvid"}
+        drive.free()
+        drive.running = False
+        assert lib.run()["counts"]["copied"] == 2  # an ordinary file that was copied stays one
+
+
 @pytest.mark.parametrize("lib", ["copied"], indirect=True)
 def test_a_new_version_that_only_differs_in_size_gets_the_note_too(lib):
     lib.run()

@@ -106,6 +106,22 @@ def test_scan_counts_a_placeholder_shortcut_as_what_a_copy_makes_of_it(tmp_path,
     assert (here["to_export"], here["by_status"]) == (1, {"pending": 2, "no_offline_format": 1})
 
 
+def test_a_google_vids_placeholder_is_an_unknown_google_file(tmp_path, monkeypatch):
+    """It can't be read, so its name has to say it. That of a .gz, or of a file too big for a shortcut, says nothing."""
+    stub(tmp_path / "Film.gvid", "1abcdefghijk")
+    for name in ("data.gz", "track.gpx", "Thing.gxyz"):
+        (tmp_path / name).write_bytes(b"x")
+    (tmp_path / "Big.gvid").write_bytes(b"x" * 70_000)
+    here = run.scan(tmp_path)
+    monkeypatch.setattr(inventory, "is_placeholder", lambda st: True)
+    e = by_rel(inventory.walk(tmp_path))
+    assert (e["Film.gvid"].kind, e["Film.gvid"].status) == ("unknown", NOT_ON_DISK)
+    assert {e[n].kind for n in ("data.gz", "track.gpx", "Thing.gxyz", "Big.gvid")} == {"file"}
+    away = run.scan(tmp_path)
+    assert away["google_by_kind"] == here["google_by_kind"] == {"unknown": 1}
+    assert away["attention"]["no_offline_format"] == here["attention"]["no_offline_format"]
+
+
 def test_placeholder_flags():
     class St:
         st_flags = inventory.SF_DATALESS
