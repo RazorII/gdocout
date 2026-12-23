@@ -74,7 +74,7 @@ Files left out by a choice are listed in the report as "left out by your choice"
 
 - **Python 3.9 or newer.** Nothing else to install, and no administrator rights.
 - **Either the files shared "anyone with the link"** (Viewer is enough, downloading allowed), **or your web browser signed in to Google** with an account that can open them, used with `--browser`. Recommended for your own Drive: sign in to the browser with the same account Google Drive uses. Your browser may ask once to allow downloads from docs.google.com. A company or school account may only allow links inside the organisation; the browser route still works for its members.
-- **The files really on the disk.** Google Drive for desktop's "stream files" mode keeps placeholders for files you haven't opened. Make the folders available offline in Google Drive first: right-click the folder › Offline access › Available offline, and wait for the green ticks, or switch Drive to "Mirror files" (Settings › Preferences › Folders from Drive). Only you can change that setting. `--fetch-placeholders` makes gdocout ask Drive for the stragglers itself. Google Docs, Sheets and Slides are only tiny shortcut files in Drive. gdocout always asks Drive for those itself, then downloads the documents from Google.
+- **The files really on the disk.** Google Drive for desktop's "stream files" mode keeps placeholders for files you haven't opened. Make the folders available offline in Google Drive first: right-click the folder › Offline access › Available offline, and wait for the green ticks, or switch Drive to "Mirror files" (Settings › Preferences › Folders from Drive). Only you can change that setting. `--fetch-placeholders` makes gdocout ask Drive for the stragglers itself. Google Docs, Sheets and Slides are only tiny shortcut files in Drive. A copy asks Drive for those by itself, then downloads the documents from Google.
 - **Permission to read the folder.** On macOS, the app you run gdocout from (Terminal, Claude…) needs access to Google Drive's folder, granted in System Settings › Privacy & Security › Files and Folders (or Full Disk Access). gdocout says so plainly when that's what's in the way.
 - **Room for the copy** and permission to write to the destination; `gdocout scan` tells you how much it will copy.
 - **Internet access to Google**: `docs.google.com`, `*.googleusercontent.com` (where the downloads come from) and `www.google.com` for My Maps.
@@ -122,7 +122,7 @@ Older files shared by link before Google's 2021 security update carry a *resourc
 | Code | Meaning |
 |---|---|
 | 0 | finished: everything that could be saved was saved |
-| 1 | finished, but some files or extra formats failed (`copy` retries them on the next run), or a `link` wasn't converted |
+| 1 | finished, but some files or extra formats failed, or Google Drive didn't deliver some that `copy` asked it for (the next run tries them again); or a `link` wasn't converted |
 | 2 | a problem with the request: paths, permissions, a destination in use for another folder, an unknown type or format |
 | 5 | Google kept refusing downloads from this connection, so the copy stopped with everything so far saved; run the same command later, an hour or more, to continue |
 | 130 | stopped by hand; the same command continues |

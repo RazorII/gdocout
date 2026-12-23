@@ -77,7 +77,7 @@ gdocout copy SOURCE --dest DEST --json
 
 gdocout paces itself. It starts with 2 downloads at once and works up to 8 (about 140 files a minute overall, measured), halves and pauses when Google pushes back, and stops after about half an hour of refusals. It prints progress to stderr. A copy of more than a few hundred Google files takes minutes to an hour, so run it in the background where you can, check on it, and tell the user when it finishes. Never run two copies into the same destination at once.
 
-Exit codes: 0 finished; 1 finished, but some files or extra formats failed (they are retried on the next run); 2 a problem with the request (paths, permissions, a destination in use for another folder, an unknown type or format); 5 Google kept refusing downloads from this connection, so the copy stopped with everything so far saved (run the same command later, an hour or more, to continue); 130 stopped by hand (same command continues).
+Exit codes: 0 finished; 1 finished, but some files or extra formats failed, or Google Drive didn't deliver some that gdocout asked it for (the next run tries them again); 2 a problem with the request (paths, permissions, a destination in use for another folder, an unknown type or format); 5 Google kept refusing downloads from this connection, so the copy stopped with everything so far saved (run the same command later, an hour or more, to continue); 130 stopped by hand (same command continues).
 
 ### 3d. Tell the user what happened
 

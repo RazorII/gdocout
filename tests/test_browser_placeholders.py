@@ -551,8 +551,15 @@ def test_a_drive_that_delivers_nothing_is_not_asked_a_thousand_times():
     asked = []
     out = placeholders.fetch_all([(n, 0) for n in range(1000)], fetch=lambda path, size: (asked.append(path) or False, "no"))
     assert len(out) == 1000 and not any(ok for ok, _ in out)
-    assert placeholders.GIVE_UP <= len(asked) < placeholders.GIVE_UP + 4  # the other three may have started already
-    assert "Is Drive running" in out[-1][1]
+    assert placeholders.GIVE_UP + 5 <= len(asked) <= placeholders.GIVE_UP + 8  # five more to be sure, and three may have started already
+    assert out[100][1] == placeholders.NOT_ASKED
+
+
+@pytest.mark.parametrize("bad", [range(8), range(50, 90), range(92, 100), range(0, 100, 2)], ids=["first", "middle", "last", "every other"])
+@pytest.mark.parametrize("workers", [1, 4])
+def test_only_the_files_that_cannot_come_are_missing(bad, workers):
+    out = placeholders.fetch_all([(n, 0) for n in range(100)], workers=workers, fetch=lambda path, size: (path not in bad, "no"))
+    assert [n for n, (ok, _) in enumerate(out) if not ok] == list(bad)
 
 
 def test_single_misses_do_not_end_the_asking():

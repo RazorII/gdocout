@@ -294,6 +294,7 @@ class _Run:
         self.export_seconds = 0.0
         self.exported = 0
         self.stopped = ""
+        self.not_delivered = 0  # placeholders gdocout asked Google Drive for in vain
         self.lock = threading.Lock()  # for `names`: downloads run at the same time
         self.names: Set[str] = set()
         # Folder -> where it is in the copy, for those that couldn't have their own name.
@@ -358,7 +359,7 @@ class _Run:
             if code == EXIT_INTERRUPTED:  # whoever pressed Ctrl-C hears about the trouble, and the exit code still says it
                 err.code = code
             raise err from None
-        if code == EXIT_OK and (summary["counts"].get(FAILED) or summary["extra_formats"].get(FAILED)):
+        if code == EXIT_OK and (summary["counts"].get(FAILED) or summary["extra_formats"].get(FAILED) or self.not_delivered):
             code = EXIT_FAILED
         self._progress(stage="done", code=code)
         return RunResult(code, summary)
@@ -1000,7 +1001,9 @@ class _Run:
         self.o.say(f"Asking Google Drive to download {len(todo)} files that are only placeholders on this computer "
                    f"({_size(sum(e.size for e in todo))}) …")
         self._progress(stage="fetching placeholders", done=0, total=len(todo))
-        results = placeholders.fetch_all([(self.src / e.rel, e.size) for e in todo])
+        todo.sort(key=lambda e: not e.is_google)  # the tiny ones first, on their own, so that nothing holds them up
+        results = [r for google_ones in (True, False) for r in placeholders.fetch_all(
+            [(self.src / e.rel, e.size) for e in todo if e.is_google == google_ones], stop=self.cancel.is_set)]
         got = 0
         for e, (ok, why) in zip(todo, results):
             if ok:
@@ -1011,8 +1014,9 @@ class _Run:
                 else:
                     self._same_page(fresh, e)
                 got += 1
-            else:
+            elif why:
                 e.note = why
+                self.not_delivered += 1
         self.o.say(f"Google Drive delivered {got} of {len(todo)}.")
 
     def _note_older(self, entries: Iterable[Entry]) -> None:
@@ -1185,7 +1189,7 @@ class _Run:
                 self._remove_page(e)
                 continue
             if e.status not in LINK_FOR or not e.gid:
-                if e.link_rel and e.status not in (PENDING, FAILED, SKIPPED):  # its fate changed; the page would mislead
+                if e.link_rel and e.status not in (PENDING, FAILED, SKIPPED, NOT_ON_DISK):  # its fate changed; the page would mislead
                     self._remove_page(e)
                 continue
             first = not e.link_rel
@@ -1258,6 +1262,7 @@ class _Run:
             "files": len(all_entries),
             "counts": dict(counts),
             "extra_formats": dict(extras),
+            "not_delivered": self.not_delivered,
             "labels": {k: LABELS[k] for k in set(counts) | set(extras)},
             "this_run": {
                 **{k: v for k, v in self.counts.items()},

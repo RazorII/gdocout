@@ -29,7 +29,8 @@ from .inventory import is_placeholder
 
 READ_ALL = "import sys\nwith open(sys.argv[1], 'rb') as f:\n    while f.read(1 << 20):\n        pass\n"
 
-GIVE_UP = 8  # failures in a row, after which Drive isn't asked any more
+GIVE_UP = 8  # failures in a row, after which five others are tried; if they fail too, Drive isn't asked any more
+NOT_ASKED = "Google Drive didn't deliver many others, so gdocout didn't ask for this one. Is Drive running and signed in?"
 
 
 def time_limit(size: int) -> float:
@@ -57,16 +58,28 @@ def fetch_one(path: Path, size: int) -> Tuple[bool, str]:
 
 
 def fetch_all(items: Iterable[Tuple[Path, int]], workers: int = 4,
-              fetch: Optional[Callable[[Path, int], Tuple[bool, str]]] = None) -> List[Tuple[bool, str]]:
+              fetch: Optional[Callable[[Path, int], Tuple[bool, str]]] = None,
+              stop: Callable[[], bool] = lambda: False) -> List[Tuple[bool, str]]:
+    """Ask for each file. For each, in the same order: whether it came, and why not ("" if stop() came first)."""
     fetch = fetch or fetch_one
-    items, missed = list(items), []  # missed: the failures since the last one that came
+    items, out, missed = list(items), {}, []  # missed: the failures since the last one that came
 
-    def one(it: Tuple[Path, int]) -> Tuple[bool, str]:
-        if len(missed) >= GIVE_UP:
-            return False, "Google Drive didn't deliver the files before this one, so gdocout didn't ask for it. Is Drive running and signed in?"
-        ok, why = fetch(*it)
-        missed.clear() if ok else missed.append(why)
-        return ok, why
+    def one(i: int) -> None:
+        if len(missed) < GIVE_UP and not stop():
+            out[i] = ok, why = fetch(*items[i])
+            missed.clear() if ok else missed.append(why)
+
+    def left() -> List[int]:
+        return [i for i in range(len(items)) if i not in out]
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-        return list(ex.map(one, items))
+        while left() and not stop():
+            list(ex.map(one, left()))
+            missed.clear()
+            rest = left()  # is it Drive, or only the files so far? Five spread over the rest, the last one among them, tell
+            few = sorted({rest[k * (len(rest) - 1) // 4] for k in range(5)}) if rest else []
+            list(ex.map(one, few))
+            if few and not any(out[i][0] for i in few if i in out):
+                break
+            missed.clear()
+    return [out.get(i, (False, "" if stop() else NOT_ASKED)) for i in range(len(items))]

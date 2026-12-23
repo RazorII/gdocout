@@ -224,8 +224,17 @@ def allocate(
 
     todo = [e for e in entries if e.status == PENDING and not e.out_rel]
     todo.sort(key=lambda e: (e.is_google, e.rel))
+    away = [e for e in entries if e.status == NOT_ON_DISK and not e.is_google and not e.out_rel]
+
+    def keep_free() -> None:
+        """No Google file's copy takes the name of an ordinary file that isn't here yet."""
+        while away:
+            e = away.pop()
+            group(e.parent).add(norm(e.name))
+
     for e in todo:
         if e.is_google:
+            keep_free()
             kind = google.KINDS[e.kind]
             e.fmt = (wanted_formats(kind, formats) or [""])[0]
             base, ext = google_base(e), "." + e.fmt
@@ -236,6 +245,7 @@ def allocate(
         e.out_rel = claim(e, candidates, base, ext)
         e.renamed = e.out_rel.rsplit("/", 1)[-1] != candidates[0]
 
+    keep_free()
     for e in sorted((e for e in entries if e.is_google and e.out_rel and e.status in (PENDING, CONVERTED)), key=lambda e: e.rel):
         kind = google.KINDS[e.kind]
         for f in wanted_formats(kind, formats):

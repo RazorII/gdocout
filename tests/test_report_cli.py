@@ -76,13 +76,17 @@ SUMMARY = {"finished": True, "stopped": "", "counts": {"copied": 3}, "extra_form
 @pytest.mark.parametrize("change, first_line", [
     ({}, "Done."),
     ({"counts": {"copied": 3, "failed": 1}}, "Finished, but 1 file failed. Run the same command again to retry it."),
+    ({"counts": {"copied": 3, "not_on_disk": 2}, "not_delivered": 2},
+     "Finished, but Google Drive didn't deliver 2 files. Check that Drive is running and signed in, then run the same command again."),
+    ({"counts": {"copied": 3, "not_on_disk": 2, "failed": 2}, "not_delivered": 1},
+     "Finished, but 2 files failed, and Google Drive didn't deliver 1 file. Check that Drive is running and signed in, then run the same command again."),
     ({"counts": {"copied": 3, "failed": 1}, "extra_formats": {"converted": 4, "failed": 2}},
      "Finished, but 3 files failed. Run the same command again to retry them."),
     ({"finished": False, "counts": {"failed": 1}, "extra_formats": {"pending": 1}},  # a PDF waits for its Word file
      "Finished, but 1 file failed. Run the same command again to retry it."),
     ({"finished": False, "counts": {"failed": 1, "pending": 5}}, "Not finished yet: run the same command again to continue."),
     ({"finished": False, "stopped": "No room.", "counts": {"failed": 1}}, "Stopped. No room."),
-], ids=["done", "a file", "both", "a file and its PDF", "a sample", "stopped"])
+], ids=["done", "a file", "Drive is off", "Drive is off and files failed", "both", "a file and its PDF", "a sample", "stopped"])
 def test_the_first_line_says_how_it_ended(capsys, change, first_line):
     cli.print_summary({**SUMMARY, **change})
     assert capsys.readouterr().out.split("\n")[1] == first_line

@@ -44,7 +44,7 @@ EXPLAIN: Dict[str, str] = {
     NOT_SHARED: "Google wants a sign-in: the file isn't shared with 'anyone with the link'. Ask its owner to share it that way.",
     NOT_FOUND: "Google has no file with this ID any more: deleted, or the shortcut is wrong.",
     NO_FORMAT: "This type of Google file has no download that works offline.",
-    NOT_ON_DISK: "Only a placeholder is on this computer; the file itself was never downloaded. "
+    NOT_ON_DISK: "Only a placeholder is on this computer, not the file itself. "
     "Make it available offline in Google Drive, then run gdocout again.",
     UNREADABLE: "The file couldn't be read.",
     FAILED: "Something went wrong; the details say what. Running gdocout again retries it.",

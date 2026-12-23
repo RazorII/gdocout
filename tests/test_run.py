@@ -511,7 +511,7 @@ def placeholder_then_fetched(lib):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(inventory, "is_placeholder", lambda st: state["away"] and st.st_size == size)
         lib.run()
-        mp.setattr(placeholders, "fetch_all", lambda todo: [(state.update(away=False) or True, "") for _ in todo])
+        mp.setattr(placeholders, "fetch_all", lambda todo, **_: [(state.update(away=False) or True, "") for _ in todo])
         lib.run(fetch_placeholders=True)
 
 
@@ -1178,10 +1178,10 @@ def test_a_new_version_of_the_same_size_is_seen_while_it_is_a_placeholder(lib, m
         assert lib.run()["counts"] == {"not_on_disk": 1} and lib.res.code == run.EXIT_OK
         assert lib.row()["note"] == run.OLDER and set(lib.files().values()) == {1}
     for why, dot in (("it was read, but is still only a placeholder", "."), ("Google Drive didn't deliver it. Is Drive running and signed in?", "")):
-        lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(False, why) for _ in todo])
+        lib.mp.setattr(placeholders, "fetch_all", lambda todo, **_: [(False, why) for _ in todo])
         lib.run(fetch_placeholders=True)
         assert lib.row()["note"] == f"{why}{dot} {run.OLDER}"
-    lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(away_now.clear() or True, "") for _ in todo])
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo, **_: [(away_now.clear() or True, "") for _ in todo])
     assert set(lib.run(fetch_placeholders=True)["counts"]) == {status} and run.OLDER not in lib.row()["note"]
     lib.expect(old=2)
 
@@ -1197,7 +1197,7 @@ def only_placeholders(lib):
     """Every file is a placeholder until it's asked for, as in a Drive that streams. Returns the names asked for."""
     asked = []
     lib.mp.setattr(inventory, "is_placeholder", lambda st: not asked)
-    lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(asked.append(p.name) or True, "") for p, _ in todo])
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo, **_: [(asked.append(p.name) or True, "") for p, _ in todo])
     return asked
 
 
@@ -1226,6 +1226,110 @@ def test_a_refused_file_is_not_asked_for_again_because_its_shortcut_was_freed(li
     assert lib.run(recheck=True)["counts"] == {"converted": 1} and asked == [lib.rel]
 
 
+class Streamed:
+    """A Drive that streams: every file it's told to free is a placeholder until gdocout asks for it."""
+
+    def __init__(self, lib, broken=()):
+        self.lib, self.broken, self.running, self.away, self.asked = lib, broken, True, set(), []
+        self.free()
+        lib.mp.setattr(inventory, "is_placeholder", lambda st: st.st_ino in self.away)
+        lib.mp.setattr(placeholders, "fetch_one", self.fetch)
+
+    def free(self):
+        self.away |= {p.stat().st_ino for p in self.lib.src.rglob("*") if p.is_file()}
+
+    def fetch(self, path, size):
+        self.asked.append(path.name)
+        if not self.running or path.name in self.broken:
+            return False, "Google Drive didn't deliver it. Is Drive running and signed in?"
+        self.away.discard(path.stat().st_ino)
+        return True, ""
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_files_drive_cannot_deliver_do_not_hold_up_the_others(lib):
+    broken = [f"A {i:02}.mov" for i in range(2 * placeholders.GIVE_UP)]
+    for name in (*broken, *(f"B {i:02}.mov" for i in range(30))):
+        (lib.src / name).write_bytes(name.encode())
+    drive = Streamed(lib, broken)
+    s = lib.run(fetch_placeholders=True)
+    assert s["counts"] == {"converted": 1, "copied": 30, "not_on_disk": len(broken)} and lib.res.code == run.EXIT_FAILED
+    assert drive.asked[0] == lib.rel  # the tiny shortcut files come first
+    assert lib.run()["counts"] == s["counts"] and lib.res.code == run.EXIT_OK  # nobody asked for the rest this time
+
+
+@pytest.mark.parametrize("lib", ["converted", "copied"], indirect=True)
+def test_a_drive_that_delivers_nothing_is_not_done(lib, capsys):
+    drive = Streamed(lib)
+    drive.running = False
+    s = lib.run()
+    assert s["counts"] == {"not_on_disk": 1}
+    cli.print_summary(s)
+    first = capsys.readouterr().out.split("\n")[1]
+    if lib.google:
+        assert lib.res.code == run.EXIT_FAILED and first == (
+            "Finished, but Google Drive didn't deliver 1 file. Check that Drive is running and signed in, then run the same command again.")
+    else:
+        assert lib.res.code == run.EXIT_OK and first == "Done." and not drive.asked
+    drive.running = True
+    assert set(lib.run(fetch_placeholders=True)["counts"]) == {lib.row()["status"]} and lib.res.code == run.EXIT_OK
+    lib.expect(old=1)
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_stop_ends_the_asking_too(lib):
+    for i in range(50):
+        stub(lib.src / f"More {i}.gdoc", f"okdoc{i}bbbbbb")
+    drive, cancel = Streamed(lib), threading.Event()
+    fetch_one = drive.fetch
+    lib.mp.setattr(placeholders, "fetch_one", lambda path, size: (len(drive.asked) < 5 or cancel.set(), fetch_one(path, size))[1])
+    s = lib.run(cancel=cancel)
+    assert len(drive.asked) < 12 and s["stopped"] and lib.res.code == run.EXIT_INTERRUPTED and "converted" not in s["counts"]
+    assert lib.row("More 49.gdoc")["note"] == inventory.ONLY_A_PLACEHOLDER
+    lib.mp.setattr(placeholders, "fetch_one", fetch_one)
+    assert lib.run()["counts"] == {"converted": 51}
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_an_ordinary_file_that_is_not_here_yet_keeps_its_name(lib):
+    for name in ("Report.docx", "Report.pdf"):
+        (lib.src / name).write_bytes(b"the ordinary " + name.encode())
+    Streamed(lib)
+    assert run.scan(lib.src)["renamed"] == 1
+    lib.run()
+    assert {p.name for p in lib.dest.glob("Report*")} == {"Report (from Google Docs).docx"}
+    lib.run(formats=WORD_AND_PDF)
+    lib.run(formats=WORD_AND_PDF, fetch_placeholders=True)
+    assert {p.name for p in lib.dest.glob("Report*")} == {
+        "Report.docx", "Report.pdf", "Report (from Google Docs).docx", "Report (from Google Docs).pdf"}
+    assert (lib.dest / "Report.docx").read_bytes() == b"the ordinary Report.docx"
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_a_link_page_stays_while_drive_is_off(lib):
+    form, page = lib.src / "Form.gform", lib.dest / "Form (Google Forms link).html"
+    stub(form, "form1aaaaaaa")
+    lib.run()
+    assert page.exists()
+    drive = Streamed(lib)
+    drive.running = False
+    os.utime(form, (lib.time + 5000, lib.time + 5000))
+    assert lib.run()["counts"] == {"converted": 1, "not_on_disk": 1} and page.exists()
+    drive.running = True
+    assert lib.run()["counts"] == {"converted": 1, "no_offline_format": 1} and page.exists()
+    assert len(list(lib.dest.glob("Form*"))) == 1
+
+
+@pytest.mark.parametrize("lib", ["copied"], indirect=True)
+def test_a_new_version_that_only_differs_in_size_gets_the_note_too(lib):
+    lib.run()
+    before = lib.time
+    lib.new_version()
+    os.utime(lib.src / lib.rel, (before, before))
+    Streamed(lib)
+    assert lib.run()["counts"] == {"not_on_disk": 1} and lib.row()["note"] == run.OLDER
+
+
 @every_route
 def test_a_deleted_copy_of_a_placeholder_is_not_called_done(lib):
     lib.run()
@@ -1238,7 +1342,7 @@ def test_a_deleted_copy_of_a_placeholder_is_not_called_done(lib):
     (lib.dest / lib.name).unlink()
     s = lib.run()
     assert s["counts"] == {"not_on_disk": 1} and s["finished"]
-    lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(away_now.clear() or True, "") for _ in todo])
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo, **_: [(away_now.clear() or True, "") for _ in todo])
     s = lib.run(fetch_placeholders=True)
     assert set(s["counts"]) == {status}
     lib.expect(old=1)

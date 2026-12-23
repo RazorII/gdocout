@@ -21,9 +21,14 @@ def failed_note(summary: Dict[str, object]) -> str:
     """How a run ended in which everything had its turn, but something failed; "" for any other end."""
     counts = summary.get("counts") or {}
     n = counts.get(FAILED, 0) + (summary.get("extra_formats") or {}).get(FAILED, 0)
-    if not n or summary.get("stopped") or counts.get(PENDING):
+    away = summary.get("not_delivered") or 0
+    if not (n or away) or summary.get("stopped") or counts.get(PENDING):
         return ""
     what, them = ("1 file", "it") if n == 1 else (f"{n} files", "them")
+    if away:
+        missing = f"Google Drive didn't deliver {away} file{'s' if away > 1 else ''}"
+        return (f"Finished, but {what} failed, and {missing}" if n else f"Finished, but {missing}") + (
+            ". Check that Drive is running and signed in, then run the same command again.")
     return f"Finished, but {what} failed. Run the same command again to retry {them}."
 
 
