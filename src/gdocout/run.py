@@ -665,6 +665,7 @@ class _Run:
                 shutil.copystat(src, part)
             except OSError:
                 pass
+            _unlock(part)  # the original's lock came along, and a locked file can't be put in place
             placed = self._place(e, None, part, digest)
             fetch.unhide(placed.path)
             e.status, e.out_size, e.note = COPIED, st.st_size, ""
@@ -678,11 +679,7 @@ class _Run:
                 raise _DiskFull("The destination ran out of space. Free some up, then run the same command again to continue.")
             e.status, e.note = FAILED, f"couldn't copy it ({err.strerror or err})"
         finally:
-            if part.exists():
-                try:
-                    part.unlink()
-                except OSError:
-                    pass
+            _discard(part)
 
     def _export_stage(self, entries: Dict[str, Entry]) -> None:
         main = sorted((e for e in entries.values() if e.is_google and e.status == PENDING), key=lambda e: e.rel)
@@ -986,10 +983,7 @@ class _Run:
     def _sweep_partials(self) -> None:
         """Remove half-written files a crash left behind; finished files are never named like this."""
         for p in self.dst.rglob("*" + fetch.PARTIAL):
-            try:
-                p.unlink()
-            except OSError:
-                pass
+            _discard(p)
 
     def _write_links(self, entries: Dict[str, Entry]) -> None:
         """Leave a small page, where the copy would have been, for each Google file that couldn't be saved.
@@ -1199,6 +1193,33 @@ def _copy_hashed(src: Path, dst: Path, chunk: int = 1 << 20) -> str:
         fo.flush()
         os.fsync(fo.fileno())
     return h.hexdigest()
+
+
+# Finder's "Locked", and the lock that only lets a file grow; the system's own two are there when gdocout runs as root.
+LOCKS = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND
+
+
+def _unlock(path: Path) -> None:
+    """Take a lock off a temporary file of gdocout's own. Never for a file that's in the copy: that lock is the user's."""
+    flags = getattr(os.lstat(path), "st_flags", 0)
+    if flags & LOCKS:
+        os.chflags(path, flags & ~LOCKS, follow_symlinks=False)
+
+
+def _discard(part: Path) -> None:
+    """Remove a temporary file of gdocout's own, if it's there, even a locked one."""
+    try:
+        if stat.S_ISDIR(os.lstat(part).st_mode):
+            return
+        try:
+            part.unlink()
+        except OSError:
+            _unlock(part)
+            if os.name == "nt":  # there a read-only file can't be removed
+                os.chmod(part, stat.S_IWRITE)
+            part.unlink()
+    except OSError:
+        pass
 
 
 def _stamp(path: Path) -> Tuple[int, ...]:
