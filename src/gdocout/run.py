@@ -587,7 +587,24 @@ class _Run:
         for facts in (e.facts, *(x.get("f") or {} for x in e.extra.values())):
             if facts.get("beside"):
                 facts["beside"] = [r for r in facts["beside"] if _stamp(self.dst / r)]
+        self._note_missing_hashes(e)
         self._note_left_alone(e)
+
+    def _note_missing_hashes(self, e: Entry) -> None:
+        """0.1.3 kept no hash of converted files. The first time one is found with its size and time, it gets one, so
+        that from then on an edit that keeps both is seen too."""
+        if e.status != CONVERTED:
+            return
+        for facts, rel, size in ((e.facts, e.out_rel, e.out_size),
+                                 *((x.setdefault("f", {}), x["o"], x.get("s")) for x in e.extra.values() if x.get("st") == CONVERTED)):
+            if "sha256" in facts or size is None:
+                continue
+            try:
+                st = os.lstat(self.dst / rel)
+                if stat.S_ISREG(st.st_mode) and st.st_size == size and _near(st.st_mtime, e.mtime):
+                    facts["sha256"] = _sha256(self.dst / rel)
+            except OSError:
+                pass
 
     def _note_left_alone(self, e: Entry) -> None:
         """Say in the file's note what was left alone, as long as it's there. It's always the last part of the note."""

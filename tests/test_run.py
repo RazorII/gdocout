@@ -1000,6 +1000,36 @@ def test_unedited_files_of_013_are_replaced_in_place(from_013, fake_google, seco
     assert all((dest / n).read_bytes() != data for n, data in old.items())
 
 
+def test_files_of_013_get_their_hash_once(from_013, fake_google, monkeypatch):
+    """Then an edit that keeps the size and the time is seen as well."""
+    src, dest, old, change = from_013
+    real, hashed = run._sha256, []
+    monkeypatch.setattr(run, "_sha256", lambda p: (hashed.append(p.name), real(p))[1])
+    for _ in range(2):
+        run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
+        assert sorted(hashed) == ["Report.docx", "Report.pdf"]
+    edits = {n: data[:-1] + b"x" for n, data in old.items()}
+    for n, data in edits.items():
+        (dest / n).write_bytes(data)
+        os.utime(dest / n, (1_700_000_000, 1_700_000_000))
+    change()
+    res = run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
+    assert all((dest / n).read_bytes() == data for n, data in edits.items())
+    assert res.summary["attention"]["edited_copies"]["examples"] == ["Notes.txt", "Report.docx", "Report.pdf"]
+
+
+def test_an_edited_file_of_013_gets_no_hash(from_013, fake_google):
+    src, dest, old, change = from_013
+    for n in ("Report.docx", "Report.pdf"):
+        (dest / n).write_bytes(EDIT)
+    run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
+    row = json.loads((dest / ".gdocout/files.jsonl").read_text(encoding="utf-8").splitlines()[1])
+    assert row["rel"] == "Report.gdoc" and "sha256" not in row["facts"] and "sha256" not in row["extra"]["pdf"]["f"]
+    change()
+    run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
+    assert (dest / "Report.docx").read_bytes() == (dest / "Report.pdf").read_bytes() == EDIT
+
+
 @pytest.mark.parametrize("how", ["other size", "same size", "same time", "the original's new time"])
 def test_edited_files_of_013_stay(from_013, fake_google, how):
     """Without a hash, the size or the time gives an edit away."""
