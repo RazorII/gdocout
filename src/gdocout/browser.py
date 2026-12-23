@@ -26,12 +26,14 @@ import plistlib
 import re
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
+import uuid
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Collection, Container, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Collection, Container, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 # name -> (macOS app name, Windows / Linux command)
@@ -106,19 +108,120 @@ def _chrome_family_dir(browser: str) -> Optional[Path]:
         try:
             profile = json.loads((root / "Local State").read_text(encoding="utf-8")).get("profile", {}).get("last_used") or "Default"
             prefs = json.loads((root / profile / "Preferences").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            d = prefs.get("download", {}).get("default_directory")
+            if d and os.path.isdir(d):
+                return Path(d)
+        except (OSError, ValueError, AttributeError, TypeError):  # the last two: a file built differently than expected
             continue
-        d = prefs.get("download", {}).get("default_directory")
-        if d and Path(d).is_dir():
-            return Path(d)
     return None
 
 
+# How each system names the three browsers whose settings gdocout can read. Whole names only: a beta or another
+# channel has a name of its own, and keeps its settings somewhere else.
+ON_MACOS = {"com.google.chrome": "chrome", "com.microsoft.edgemac": "edge", "com.brave.browser": "brave"}
+ON_WINDOWS = {  # the end of the program's path; Chromium and Chrome's other channels are a chrome.exe too
+    ("google", "chrome", "application", "chrome.exe"): "chrome",
+    ("microsoft", "edge", "application", "msedge.exe"): "edge",
+    ("bravesoftware", "brave-browser", "application", "brave.exe"): "brave",
+}
+ON_LINUX = {
+    "google-chrome.desktop": "chrome", "com.google.chrome.desktop": "chrome",
+    "microsoft-edge.desktop": "edge", "com.microsoft.edge.desktop": "edge",
+    "brave-browser.desktop": "brave", "com.brave.browser.desktop": "brave",
+}
+ASK_MACOS = """ObjC.import("AppKit");
+const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString("https://example.com/"));
+$.NSBundle.bundleWithURL(app).bundleIdentifier.js"""
+ANSWER_WAIT = 5  # seconds the system gets for each question
+
+
+def _default_browser() -> Optional[str]:
+    """The system's default browser, if it's Chrome, Edge or Brave. It's only asked: nothing is opened or read."""
+    if sys.platform == "darwin":
+        return ON_MACOS.get(_command("/usr/bin/osascript", "-l", "JavaScript", "-e", ASK_MACOS).lower())
+    if sys.platform == "win32":
+        return ON_WINDOWS.get(tuple(_in_time(_https_program_on_windows).lower().split("\\")[-4:]))
+    return ON_LINUX.get(_command("xdg-settings", "get", "default-web-browser").lower())
+
+
+def _system_downloads() -> Path:
+    """The system's own downloads folder, also where it was moved or has a translated name."""
+    home = Path.home()
+    found = ""
+    if sys.platform == "win32":
+        found = _in_time(_downloads_on_windows)
+    elif sys.platform != "darwin":
+        found = _command("xdg-user-dir", "DOWNLOAD")
+        if os.path.realpath(found) == os.path.realpath(home):  # its way to say that none is set
+            found = ""
+    return Path(found) if os.path.isabs(found) and os.path.isdir(found) else home / "Downloads"
+
+
+def _command(*command: str) -> str:
+    """What a command of the system answers; empty when it fails, isn't there or takes too long."""
+    try:
+        r = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=ANSWER_WAIT)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return os.fsdecode(r.stdout).strip("\r\n") if r.returncode == 0 else ""
+
+
+def _in_time(ask: Callable[[], str]) -> str:
+    """The same for a call into Windows, which has no time limit of its own."""
+    answers: List[str] = []
+
+    def run() -> None:
+        try:
+            answers.append(ask())
+        except Exception:  # no answer is an answer here
+            pass
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(ANSWER_WAIT)
+    return answers[0] if answers else ""
+
+
+def _https_program_on_windows() -> str:
+    """Windows' AssocQueryStringW: the program that opens https links."""
+    import ctypes
+    from ctypes import wintypes
+
+    call = ctypes.WinDLL("shlwapi").AssocQueryStringW
+    call.argtypes = [ctypes.c_int, ctypes.c_int, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    call.restype = ctypes.c_long
+    size = wintypes.DWORD(1024)
+    answer = ctypes.create_unicode_buffer(size.value)
+    # 0x1000: "https" is a protocol, not a file ending. 2: the program, not its whole command line.
+    return answer.value if call(0x1000, 2, "https", "open", answer, ctypes.byref(size)) == 0 else ""
+
+
+def _downloads_on_windows() -> str:
+    """Windows' SHGetKnownFolderPath: where the user's Downloads folder is now."""
+    import ctypes
+    from ctypes import wintypes
+
+    call = ctypes.WinDLL("shell32").SHGetKnownFolderPath
+    call.argtypes = [ctypes.c_char_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+    call.restype = ctypes.c_long
+    free = ctypes.WinDLL("ole32").CoTaskMemFree
+    free.argtypes, free.restype = [ctypes.c_void_p], None
+    downloads = uuid.UUID("374de290-123f-4565-9164-39c4925e467b").bytes_le  # FOLDERID_Downloads
+    answer = ctypes.c_void_p()
+    try:
+        return ctypes.wstring_at(answer.value) if call(downloads, 0, None, ctypes.byref(answer)) == 0 and answer.value else ""
+    finally:
+        free(answer)
+
+
 def downloads_folder(browser: str = "default", override: Optional[Path] = None) -> Path:
+    """Where the browser saves downloads, as far as that can be known without opening it."""
     if override:
         return override.expanduser()
-    special = _chrome_family_dir(browser) if browser in ("chrome", "edge", "brave") else None
-    return special or Path.home() / "Downloads"
+    if browser in ("chrome", "edge", "brave"):
+        return _chrome_family_dir(browser) or Path.home() / "Downloads"
+    default = _default_browser() if browser in ("", "default", None) else None
+    return (_chrome_family_dir(default) if default else None) or _system_downloads()
 
 
 def snapshot(folder: Path) -> Set[str]:
