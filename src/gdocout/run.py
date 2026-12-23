@@ -50,8 +50,8 @@ from . import __version__, browser, fetch, google, inventory, placeholders, repo
 from .fetch import NO_ROOM
 from .inventory import REPORT_NAME, STATE_DIR
 from .model import (
-    CONVERTED, COPIED, DONE, DOWNLOAD_OFF, EXPLAIN, FAILED, IGNORED, LABELS, NO_FORMAT, NOT_ON_DISK, NOT_SHARED,
-    PENDING, RECHECK, SKIPPED, SOURCE_GONE, UNREADABLE, Entry,
+    CONVERTED, COPIED, DONE, DOWNLOAD_OFF, EXPLAIN, FAILED, IGNORED, LABELS, LINK, NO_FORMAT, NOT_ON_DISK,
+    NOT_SHARED, PENDING, RECHECK, SKIPPED, SOURCE_GONE, UNREADABLE, Entry,
 )
 from .pacing import OK, THROTTLE, TRANSIENT, Pacer
 from .selection import Selection, census
@@ -63,7 +63,8 @@ EXIT_USAGE = 2
 EXIT_THROTTLED = 5
 EXIT_INTERRUPTED = 130
 
-ATTENTION = ["download_off", "not_shared", "not_found", "no_offline_format", "not_on_disk", "unreadable", "failed", "pending", "source_gone"]
+ATTENTION = ["download_off", "not_shared", "not_found", "no_offline_format", "not_on_disk", "unreadable", "link", "failed", "pending",
+             "source_gone"]
 FOLDER_HERE = "A folder already has this name, so the file is beside it: {}."
 FOLDER_MOVED = "The name of a folder was already taken in the copy, so this file is in {}."
 LEFT_ALONE = "The file that was here was changed or isn't gdocout's, so it stays as it is. The new version is beside it: {}."
@@ -202,7 +203,7 @@ def _apply_selection(entries, sel: Selection) -> None:
     if not sel.active:
         return
     for e in entries:
-        if e.status in (IGNORED, SOURCE_GONE) or e.status in DONE:
+        if e.status in (IGNORED, LINK, SOURCE_GONE) or e.status in DONE:
             continue
         why = sel.why_left_out(e)
         if why:
@@ -421,7 +422,7 @@ class _Run:
             if keep:
                 self._look_after(prev)
         for rel, prev in old.items():
-            if rel not in new and prev.status != IGNORED:
+            if rel not in new and prev.status not in (IGNORED, LINK):
                 prev.status, prev.note = SOURCE_GONE, "It was in the folder during an earlier run, but isn't any more."
                 merged[rel] = prev
         self._fetch_placeholders(merged)
@@ -440,7 +441,7 @@ class _Run:
             f"{sum(v for k, v in s['by_status'].items() if k in DONE)} done in an earlier run, "
             f"{s['by_status'].get(SKIPPED, 0)} left out by choice, "
             f"{sum(v for k, v in s['by_status'].items() if k not in DONE and k not in (PENDING, SKIPPED))} set aside "
-            "(system files, types with no offline format, placeholders, unreadable, or refused before)."
+            "(system files, shortcuts that aren't followed, types with no offline format, placeholders, unreadable, or refused before)."
         )
         return merged
 

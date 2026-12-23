@@ -101,9 +101,9 @@ td.file{min-width:190px}
 const D = JSON.parse(document.getElementById("data").textContent);
 const S = D.summary || {}, L = D.labels || {}, X = D.explain || {}, K = D.kinds || {};
 const ROWS = D.rows || [];
-const ATTN = new Set(["download_off","not_shared","not_found","no_offline_format","not_on_disk","unreadable","failed","pending","source_gone"]);
+const ATTN = new Set(["download_off","not_shared","not_found","no_offline_format","not_on_disk","unreadable","link","failed","pending","source_gone"]);
 const COLOR = {converted:"--ok",copied:"--ok",download_off:"--warn",not_shared:"--warn",not_found:"--bad",no_offline_format:"--vio",
-  not_on_disk:"--info",unreadable:"--bad",failed:"--bad",pending:"--grey",source_gone:"--grey",skipped:"--grey",ignored:"--grey"};
+  not_on_disk:"--info",unreadable:"--bad",link:"--warn",failed:"--bad",pending:"--grey",source_gone:"--grey",skipped:"--grey",ignored:"--grey"};
 const ORDER = Object.keys(L);
 const GROUPS = {
   "Documents":[".doc",".docx",".odt",".rtf",".pages",".dotx",".wpd"],

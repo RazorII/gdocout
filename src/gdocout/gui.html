@@ -220,7 +220,7 @@ async function scan(first){
       ["Left out by your choices", (s.by_status.skipped||0), ""], ["Set aside", Object.entries(s.attention).reduce((a,[,v]) => a + v.count, 0), "see below"]];
     const fx = $("scanFacts"); fx.textContent = ""; for (const [l, n, sub] of facts) fx.append(el("div",{class:"fact"}, el("b",null,String(n)), l, sub ? el("div",{class:"mut small"}, sub) : null));
     fx.classList.remove("hidden");
-    const notes = $("scanNotes"); for (const [k, a] of Object.entries(s.attention)) notes.append(el("div",{class: k === "not_on_disk" ? "warn" : "mut"}, a.count + " " + a.label.toLowerCase() + ": " + a.examples.slice(0,3).join(", ") + (a.count > 3 ? " …" : "")));
+    const notes = $("scanNotes"); for (const [k, a] of Object.entries(s.attention)) notes.append(el("div",{class: k === "not_on_disk" ? "warn" : "mut"}, a.count + " " + (k === "link" && a.count > 1 ? "shortcuts, not followed" : a.label.toLowerCase()) + ": " + a.examples.slice(0,3).join(", ") + (a.count > 3 ? " …" : "")));
     if (s.attention.not_on_disk) notes.append(el("div",{class:"warn"}, s.attention.not_on_disk.count + " files are only placeholders on this computer. Best: in Google Drive, right-click the folder › Offline access › Available offline, wait for the green ticks, then check again. Or leave “Ask Google Drive to download…” ticked below."));
     changed();
   } catch(e){ box.textContent = ""; $("err").textContent = e.message; }

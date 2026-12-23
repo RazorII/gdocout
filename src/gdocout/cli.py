@@ -14,7 +14,7 @@ from typing import Dict, List, Optional
 
 from . import __version__, browser, fetch, google, inventory, report, run, validate
 from .inventory import REPORT_NAME, STATE_DIR
-from .model import CONVERTED, FAILED, LABELS, RECHECK, Entry
+from .model import CONVERTED, FAILED, LABELS, LINK, RECHECK, Entry
 from .pacing import OK, THROTTLE, TRANSIENT
 from .selection import Selection, parse_types, read_list
 from .state import State
@@ -220,7 +220,8 @@ def _scan(args) -> int:
         print(f"  {s['by_status']['skipped']} left out by the rules chosen")
     print(f"  {s['estimate_note']}")
     for st, a in s["attention"].items():
-        print(f"  {a['count']} {a['label'].lower()}: " + ", ".join(a["examples"][:3]) + (" …" if a["count"] > 3 else ""))
+        label = "shortcuts, not followed" if st == LINK and a["count"] > 1 else a["label"].lower()
+        print(f"  {a['count']} {label}: " + ", ".join(a["examples"][:3]) + (" …" if a["count"] > 3 else ""))
     if s["renamed"]:
         print(f"  {s['renamed']} would be renamed to avoid a clash")
     return 0

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set
 
-from .model import Entry
+from .model import IGNORED, LINK, Entry
 
 CATEGORIES: Dict[str, FrozenSet[str]] = {
     "documents": frozenset({".doc", ".docx", ".odt", ".rtf", ".pages", ".dotx", ".wpd", ".docm"}),
@@ -190,7 +190,7 @@ def census(entries: Iterable[Entry]) -> Dict[str, Dict[str, int]]:
     cats: Dict[str, int] = {}
     exts: Dict[str, int] = {}
     for e in entries:
-        if e.status == "ignored":
+        if e.status in (IGNORED, LINK):
             continue
         if e.is_google:
             google[e.kind] = google.get(e.kind, 0) + 1

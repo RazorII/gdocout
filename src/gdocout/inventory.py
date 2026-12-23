@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Set, Tuple
 
 from . import google
-from .model import CONVERTED, IGNORED, NO_FORMAT, NOT_ON_DISK, PENDING, UNREADABLE, Entry
+from .model import CONVERTED, IGNORED, LINK, NO_FORMAT, NOT_ON_DISK, PENDING, UNREADABLE, Entry
 
 SF_DATALESS = 0x40000000  # macOS: contents live in the cloud only
 WIN_PLACEHOLDER = 0x400000 | 0x40000 | 0x1000  # RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
@@ -76,7 +76,7 @@ def walk(source: Path) -> Inventory:
             if d.lower() in JUNK_DIRS:
                 continue
             if (rootp / d).is_symlink():
-                inv.entries.append(Entry(rel, "file", "", status=IGNORED, note="a link to another folder; not followed"))
+                inv.entries.append(Entry(rel, "file", "", status=LINK, note="a link to another folder; not followed"))
                 continue
             keep.append(d)
             inv.dirs.append(rel)
@@ -100,7 +100,7 @@ def classify(path: Path, rel: str, name: str) -> Entry:
         return e
     e.size, e.mtime = st.st_size, st.st_mtime
     if stat.S_ISLNK(st.st_mode):
-        e.status, e.note = IGNORED, "a link to another file; not followed"
+        e.status, e.note = LINK, "a link to another file; not followed"
         return e
     if not stat.S_ISREG(st.st_mode):
         e.status, e.note = IGNORED, "not an ordinary file"

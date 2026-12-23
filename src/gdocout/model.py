@@ -15,6 +15,7 @@ NO_FORMAT = "no_offline_format"
 NOT_ON_DISK = "not_on_disk"
 UNREADABLE = "unreadable"
 IGNORED = "ignored"
+LINK = "link"
 FAILED = "failed"
 SOURCE_GONE = "source_gone"
 SKIPPED = "skipped"
@@ -29,6 +30,7 @@ LABELS: Dict[str, str] = {
     NO_FORMAT: "No offline format",
     NOT_ON_DISK: "Not on this computer",
     UNREADABLE: "Couldn't read",
+    LINK: "Shortcut, not followed",
     FAILED: "Failed",
     PENDING: "Not done yet",
     SOURCE_GONE: "Gone from the source",
@@ -47,6 +49,8 @@ EXPLAIN: Dict[str, str] = {
     NOT_ON_DISK: "Only a placeholder is on this computer, not the file itself. "
     "Make it available offline in Google Drive, then run gdocout again.",
     UNREADABLE: "The file couldn't be read.",
+    LINK: "It points to a file or folder kept somewhere else, and gdocout doesn't follow it. "
+    "To copy a linked folder, run gdocout again with that folder as the source and a new destination.",
     FAILED: "Something went wrong; the details say what. Running gdocout again retries it.",
     PENDING: "The run stopped before this file's turn. Running gdocout again continues.",
     SOURCE_GONE: "It was in the folder during an earlier run, but isn't any more.",

@@ -6,8 +6,10 @@ import re
 import shutil
 import socketserver
 import sqlite3
+import sys
 import threading
 import zipfile
+from importlib import resources
 
 import pytest
 from conftest import make_docx, stub
@@ -271,6 +273,41 @@ def test_left_out_files_keep_their_names_for_later(library, tmp_path, fake_googl
     run.copy_library(options(library, dest, fake_google))
     assert (dest / "Old/Report.docx").read_bytes() == b"a real Word file"
 
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_shortcut_is_named_and_not_followed(library, tmp_path, fake_google, capsys):
+    """In a streamed Drive, a shortcut to a file or a folder is a link on the disk."""
+    dest = tmp_path / "Copy"
+    stub(tmp_path / "Team/Books/Novel.gdoc", "okdoc3aaaaaa")
+    os.symlink(tmp_path / "Team/Books", library / "Books")
+    os.symlink(tmp_path / "Team/Books/Novel.gdoc", library / "Work/Novel.gdoc")
+    os.symlink(tmp_path / "Team/nothing.pdf", library / "Work/broken.pdf")
+    said, names = [], ["Books", "Work/Novel.gdoc", "Work/broken.pdf"]
+    for _ in range(2):
+        s = run.copy_library(run.replace(options(library, dest, fake_google), say=said.append)).summary
+        assert s["counts"]["link"] == 3 and s["counts"]["ignored"] == 1 and s["finished"]  # .DS_Store
+        assert s["attention"]["link"] == {"label": "Shortcut, not followed", "count": 3, "examples": names}
+        assert s["google_by_kind"]["document"] == 5 and s["files"] == 15
+        assert not [p for p in dest.rglob("*") if "Novel" in p.name or "Books" in p.name or "broken" in p.name]
+    assert any("(system files, shortcuts that aren't followed, types with" in x for x in said)
+    assert cli.main(["copy", str(library), "--dest", str(dest)]) == run.EXIT_OK
+    out = capsys.readouterr().out
+    assert "\nDone.\n" in out and "\nShortcut, not followed (3):\n  Books\n" in out
+    page = (dest / "gdocout-report.html").read_text(encoding="utf-8")
+    assert '"link":"Shortcut, not followed"' in page and '"link":"It points to a file or folder kept somewhere else' in page
+    # one that goes away is no lost file, and a file in its place is copied
+    for name in names:
+        (library / name).unlink()
+    (library / "Work/broken.pdf").write_bytes(b"here now")
+    s = run.copy_library(options(library, dest, fake_google)).summary
+    assert not {"link", "source_gone"} & set(s["counts"]) and (dest / "Work/broken.pdf").read_bytes() == b"here now"
+
+
+def test_the_pages_know_every_status_that_needs_attention():
+    page = resources.files("gdocout").joinpath("report_template.html").read_text(encoding="utf-8")
+    assert f"const ATTN = new Set({json.dumps(run.ATTENTION, separators=(',', ':'))});" in page
+    colours = page.split("const COLOR = {", 1)[1].split("}", 1)[0]
+    assert set(re.findall(r"(\w+):", colours)) == set(run.LABELS)
 
 # -- what's already in the copy: edited files stay, missing ones come back -------------------------------------------
 
