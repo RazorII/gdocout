@@ -45,6 +45,7 @@ from .pacing import OK, THROTTLE, TRANSIENT
 USER_AGENT = f"gdocout/{__version__} (+https://github.com/RazorII/gdocout)"
 PARTIAL = ".gdocout-partial"
 CHUNK = 1 << 16
+NO_ROOM = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))  # a full disk, or a quota that's used up
 APPLE_CERTIFICATES = "/etc/ssl/cert.pem"  # every Mac has this list
 NO_CERTIFICATES = (
     "This Python has no certificates, so it can't check that it's really talking to Google. If it came from python.org, "
@@ -173,7 +174,7 @@ class Http:
                         f.flush()
                         os.fsync(f.fileno())
             except (socket.timeout, TimeoutError, ConnectionError, HTTPException, OSError) as e:
-                if getattr(e, "errno", None) == errno.ENOSPC:  # the disk, not the connection: another try can't help
+                if getattr(e, "errno", None) in NO_ROOM:  # the disk, not the connection: another try can't help
                     raise
                 r.error = f"the download broke off ({str(e)[:120]})"
         return r

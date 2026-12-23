@@ -1177,9 +1177,10 @@ def test_a_new_version_of_the_same_size_is_seen_while_it_is_a_placeholder(lib, m
     for _ in range(2):
         assert lib.run()["counts"] == {"not_on_disk": 1} and lib.res.code == run.EXIT_OK
         assert lib.row()["note"] == run.OLDER and set(lib.files().values()) == {1}
-    lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(False, "it was read, but is still only a placeholder") for _ in todo])
-    lib.run(fetch_placeholders=True)
-    assert lib.row()["note"] == f"it was read, but is still only a placeholder. {run.OLDER}"
+    for why, dot in (("it was read, but is still only a placeholder", "."), ("Google Drive didn't deliver it. Is Drive running and signed in?", "")):
+        lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(False, why) for _ in todo])
+        lib.run(fetch_placeholders=True)
+        assert lib.row()["note"] == f"{why}{dot} {run.OLDER}"
     lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(away_now.clear() or True, "") for _ in todo])
     assert set(lib.run(fetch_placeholders=True)["counts"]) == {status} and run.OLDER not in lib.row()["note"]
     lib.expect(old=2)

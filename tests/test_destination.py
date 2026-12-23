@@ -492,12 +492,17 @@ def test_a_quota_that_is_used_up_when_a_google_file_comes(lib, monkeypatch):
     assert s["stopped"] == FULL and lib.res.code == run.EXIT_FAILED and "failed" not in s["counts"]
 
 
+@pytest.mark.parametrize("why", ["ENOSPC", pytest.param("EDQUOT", marks=pytest.mark.skipif(not hasattr(errno, "EDQUOT"), reason="no such error here"))])
 @pytest.mark.parametrize("command", ["copy", "link"])
 @pytest.mark.parametrize("lib", ["converted"], indirect=True)
-def test_a_disk_that_fills_up_during_a_download(lib, fake_google, monkeypatch, capsys, command):
+def test_a_disk_that_fills_up_during_a_download(lib, fake_google, monkeypatch, capsys, command, why):
     """It isn't the connection that broke off, so one try is enough, and nothing else would fit either."""
     real, real_http = open, fetch.Http
     more = 6 if command == "copy" else 0
+
+    def full():
+        raise OSError(getattr(errno, why), "No space left on device")
+
     for i in range(more):
         stub(lib.src / f"More {i}.gdoc", f"okdoc{i}bbbbbb")
     monkeypatch.setattr(cli, "_pause", lambda s: pytest.fail("tried again"))

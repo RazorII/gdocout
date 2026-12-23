@@ -140,7 +140,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"gdocout: {e}", file=sys.stderr)
         return getattr(e, "code", run.EXIT_USAGE)
     except KeyboardInterrupt:  # anywhere a run doesn't expect it: while looking through the folder, or writing the report
-        print("gdocout: " + (run.STOPPED_BY_HAND if args.cmd == "copy" else "Stopped. Run the same command again to continue."),
+        print("gdocout: " + (run.STOPPED_BY_HAND if args.cmd == "copy" else "Stopped by hand."),
               file=sys.stderr)
         return run.EXIT_INTERRUPTED
     return run.EXIT_USAGE

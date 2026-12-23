@@ -151,7 +151,7 @@ def test_ctrl_c_at_any_moment_is_one_line(tmp_path, monkeypatch, capsys, command
         assert cli.main([command, *map(str, args)]) == run.EXIT_INTERRUPTED
     out = capsys.readouterr()
     said = ("Stopped by hand. Everything finished so far is saved; run the same command again to continue." if command == "copy"
-            else "Stopped. Run the same command again to continue.")
+            else "Stopped by hand.")
     assert out.out == "" and [x for x in out.err.splitlines() if "opped" in x] == [f"gdocout: {said}"] == out.err.splitlines()[-1:]
     if command == "copy":
         assert cli.main(["copy", str(src), "--dest", str(dest)]) == 0 and (dest / "a.txt").read_bytes() == b"a"
