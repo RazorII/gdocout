@@ -20,6 +20,7 @@ another one. Checking is never turned off.
 
 from __future__ import annotations
 
+import errno
 import html
 import os
 import re
@@ -172,6 +173,8 @@ class Http:
                         f.flush()
                         os.fsync(f.fileno())
             except (socket.timeout, TimeoutError, ConnectionError, HTTPException, OSError) as e:
+                if getattr(e, "errno", None) == errno.ENOSPC:  # the disk, not the connection: another try can't help
+                    raise
                 r.error = f"the download broke off ({str(e)[:120]})"
         return r
 
