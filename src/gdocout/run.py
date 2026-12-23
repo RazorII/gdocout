@@ -69,6 +69,7 @@ LEFT_ALONE = "The file that was here was changed or isn't gdocout's, so it stays
 OLDER = "It changed since the last copy, but only a placeholder is on this computer. The copy still holds the older version."
 STOPPED_BY_HAND = "Stopped by hand. Everything finished so far is saved; run the same command again to continue."
 NOT_ALLOWED = (errno.EACCES, errno.EPERM, errno.EROFS)
+NO_ROOM = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))  # a full disk, or a quota that's used up
 EXPORTS_PER_MINUTE = 140  # measured 2026-10-24 end to end on 200 files, slow start included (8 at once peaks near 220)
 
 
@@ -237,7 +238,7 @@ def copy_library(opts: Options) -> RunResult:
     try:
         _ready(dst / REPORT_NAME)  # without the report no run can end well, so this is found out first
     except OSError as err:
-        raise DiskFull() if err.errno == errno.ENOSPC else RunError(f"couldn't create {opts.dest} ({err.strerror or err})") from None
+        raise DiskFull() if err.errno in NO_ROOM else RunError(f"couldn't create {opts.dest} ({err.strerror or err})") from None
     db, state = dst / STATE_DIR / "state.db", None
     try:
         state = State(db)
@@ -259,7 +260,7 @@ def copy_library(opts: Options) -> RunResult:
     except sqlite3.Error as err:
         raise saving_failed(db, err) from None
     except OSError as err:
-        if err.errno == errno.ENOSPC:
+        if err.errno in NO_ROOM:
             raise DiskFull() from None
         raise
     finally:
@@ -808,7 +809,7 @@ class _Run:
         except _Blocked as err:
             e.status, e.note = FAILED, str(err)
         except OSError as err:  # from here on it's the copy that makes trouble
-            if err.errno == errno.ENOSPC:
+            if err.errno in NO_ROOM:
                 raise DiskFull() from None
             e.status = FAILED
             e.note = _closed(dst.parent, err.strerror) if err.errno in NOT_ALLOWED else f"couldn't copy it ({err.strerror or err})"
@@ -889,7 +890,7 @@ class _Run:
                 except _Blocked as err:
                     out = fetch.Outcome(OK, FAILED, note=str(err))
                 except OSError as err:
-                    if err.errno == errno.ENOSPC:
+                    if err.errno in NO_ROOM:
                         out = fetch.Outcome(OK, FAILED, note="the destination ran out of space")
                     else:
                         out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
@@ -1085,7 +1086,7 @@ class _Run:
         except _Blocked as err:
             return _Fetched(str(err), blocked=True)
         except OSError as err:
-            if err.errno == errno.ENOSPC:
+            if err.errno in NO_ROOM:
                 raise DiskFull() from None
             return _Fetched(f"it couldn't be saved ({err.strerror or err})")
         before = browser.snapshot(folder)
@@ -1124,7 +1125,7 @@ class _Run:
         except _Blocked as err:
             return _Fetched(f"{err} The download is still in {folder}.", blocked=True)
         except OSError as err:
-            if err.errno == errno.ENOSPC:
+            if err.errno in NO_ROOM:
                 raise DiskFull() from None
             return _Fetched(f"{got.name} couldn't be saved ({err.strerror or err}); it was left in {folder}")
         finally:
@@ -1192,7 +1193,7 @@ class _Run:
                 os.replace(part, path)
                 fetch.unhide(path)
             except OSError as err:
-                if err.errno == errno.ENOSPC:
+                if err.errno in NO_ROOM:
                     raise DiskFull() from None
                 if err.errno in NOT_ALLOWED:
                     self._say_once(str(saving_failed(path, err)))
@@ -1383,7 +1384,7 @@ def saving_failed(path: Path, err: Exception) -> RunError:
         return err
     if isinstance(err, sqlite3.Error):
         return _record_failed(path, str(err))
-    if err.errno == errno.ENOSPC:
+    if err.errno in NO_ROOM:
         return DiskFull()
     if err.errno not in NOT_ALLOWED:
         return RunError(f"couldn't save {path} ({err.strerror or err})")

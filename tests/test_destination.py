@@ -419,6 +419,25 @@ def test_a_full_disk(lib, fake_google, monkeypatch, capsys, what):
     assert lib.files()[lib.name] == 1 and (lib.dest / "Notes").is_dir() and len(list(lib.dest.glob("Form*"))) == 1
 
 
+@pytest.mark.skipif(not hasattr(errno, "EDQUOT"), reason="this system has no such error")
+@pytest.mark.parametrize("what", ["the report", "the manifest", "a link page", "a folder", "a file"])
+def test_a_quota_that_is_used_up_is_a_full_disk(lib, monkeypatch, capsys, what):
+    def used_up(*a, **kw):
+        raise OSError(errno.EDQUOT, "Disc quota exceeded")
+
+    (lib.src / "Notes").mkdir()
+    stub(lib.src / "Form.gform", "form1aaaaaaa")
+    monkeypatch.setitem(globals(), "full", used_up)
+    if what == "a file":
+        monkeypatch.setattr(run, "_copy_hashed", used_up)
+    else:
+        full_from(monkeypatch, what)
+    code, said = said_by(lib, capsys)
+    assert code == 1 and (said == "gdocout: " + FULL or what == "a file")
+    if what == "a file":
+        assert json.loads((lib.dest / ".gdocout/summary.json").read_text(encoding="utf-8"))["stopped"] == FULL
+
+
 @pytest.mark.parametrize("command", ["copy", "link"])
 @pytest.mark.parametrize("lib", ["converted"], indirect=True)
 def test_a_disk_that_fills_up_during_a_download(lib, fake_google, monkeypatch, capsys, command):
