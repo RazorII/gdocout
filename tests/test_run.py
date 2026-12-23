@@ -923,6 +923,70 @@ def test_a_folder_that_has_to_move_again_takes_what_is_in_it_along(lib, first, t
         assert files[then] == EDIT and [data for name, data in files.items() if name.endswith("/b.txt")] == [b"b"]
 
 
+class Flipping:
+    """An original that's a file, then a folder with another one in it, then a file again."""
+
+    def __init__(self, lib):
+        self.lib, self.path, self.version = lib, lib.src / "P", 0
+
+    def flip(self, to):
+        self.version += 1
+        shutil.rmtree(self.path) if self.path.is_dir() else self.path.unlink() if self.path.exists() else None
+        if to == "file":
+            self.path.write_bytes(b"version %d" % self.version)
+        else:
+            (self.path / "Deep").mkdir(parents=True)
+            (self.path / "a.txt").write_bytes(b"version %d" % self.version)
+            (self.path / "Deep/b.txt").write_bytes(b"version %d" % self.version)
+        self.lib.run()
+        assert self.lib.res.code == run.EXIT_OK
+        return {k: v for k, v in self.lib.files().items() if k != self.lib.name}
+
+
+@pytest.mark.parametrize("first, then", [("file", "folder"), ("folder", "file")], ids=["a file first", "a folder first"])
+def test_an_original_that_is_a_file_and_a_folder_by_turns(lib, first, then):
+    it = Flipping(lib)
+    file, folder = ("P", "P (2)") if first == "file" else ("P (2)", "P")
+    it.flip(first)
+    for _ in range(3):
+        got = it.flip(then)
+        assert set(got) == {file, f"{folder}/a.txt", f"{folder}/Deep/b.txt"} and it.version in got.values()
+        got = it.flip(first)
+        assert set(got) == {file, f"{folder}/a.txt", f"{folder}/Deep/b.txt"} and it.version in got.values()
+
+
+@pytest.mark.parametrize("how", ["removed", "renamed", "a file now"])
+def test_a_place_that_is_gone_is_not_remembered(lib, how):
+    it = Flipping(lib)
+    for to in ("file", "folder", "file"):
+        it.flip(to)
+    place = lib.dest / "P (2)"
+    place.rename(lib.dest / "Mine") if how == "renamed" else shutil.rmtree(place)
+    if how == "a file now":
+        place.write_bytes(EDIT)
+    lib.run()
+    con = sqlite3.connect(str(lib.dest / ".gdocout/state.db"))
+    assert con.execute("SELECT value FROM meta WHERE key = 'moved'").fetchone() == ("{}",)
+    con.close()
+    got = it.flip("folder")
+    new = "P (3)" if how == "a file now" else "P (2)"
+    assert got[f"{new}/a.txt"] == got[f"{new}/Deep/b.txt"] == 4 and got["P"] == 3 and got.get("P (2)") == (EDIT if new == "P (3)" else None)
+    assert ("Mine/a.txt" in got) is (how == "renamed")
+
+
+def test_a_new_folder_does_not_get_the_place_of_one_that_is_away(lib):
+    it = Flipping(lib)
+    for to in ("file", "folder", "file"):
+        it.flip(to)
+    (lib.src / "P (2)").mkdir()
+    (lib.src / "P (2)/a.txt").write_bytes(b"another a")
+    for _ in range(2):
+        lib.run()
+        assert lib.files()["P (2)/a.txt"] == 2 and lib.files()["P (2) (2)/a.txt"] == b"another a"
+    got = it.flip("folder")
+    assert got["P (2)/a.txt"] == 4 and got["P (2) (2)/a.txt"] == b"another a" and "P (3)" not in {k.split("/")[0] for k in got}
+
+
 def test_folders_that_differ_only_in_case_get_different_places(tmp_path, fake_google):
     """Two folders on a disk that tells them apart, and a copy on one that doesn't, where a file has their name."""
     src, dst = tmp_path / "lib", tmp_path / "out"

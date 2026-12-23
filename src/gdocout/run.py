@@ -465,8 +465,10 @@ class _Run:
 
     # -- a folder whose name a file has -------------------------------------
     def _move_folders(self, entries) -> None:
-        """Where a file in the copy has the name a folder needs, the folder gets another one, and keeps it."""
-        before, self.moved = self.moved, {}
+        """Where a file in the copy has the name a folder needs, the folder gets another one, and keeps it. That's also
+        while the original isn't a folder: it may be one again, and then its files are still there."""
+        before, here = self.moved, set(self.dirs)
+        self.moved = {d: there for d, there in before.items() if d not in here and self._folder_there(there)}
         if self.o.flat:
             return
         used = {inventory.norm(n) for n in (*self.dirs, *before.values(), *(e.rel for e in entries), *(n for e in entries for n in _names(e)))}
@@ -485,6 +487,10 @@ class _Run:
                 self.moved[d] = there
                 used.add(inventory.norm(there))
         self.state.set("moved", self.moved)
+
+    def _folder_there(self, rel: str) -> bool:
+        path = self.dst / rel
+        return os.path.isdir(path) or not os.path.lexists(path) and not _gone(path)  # in a closed folder it can't be seen
 
     def _move(self, e: Entry) -> None:
         """Bring the names of a file into the folder it has in the copy."""
