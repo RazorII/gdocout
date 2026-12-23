@@ -90,6 +90,9 @@ class State:
         marks = ", ".join("?" for _ in COLUMNS)
         self.db.executemany(f"INSERT OR REPLACE INTO files ({', '.join(COLUMNS)}) VALUES ({marks})", rows)
 
+    def forget(self, rels: Iterable[str]) -> None:
+        self.db.executemany("DELETE FROM files WHERE rel=?", [(rel,) for rel in rels])
+
     def commit(self) -> None:
         self.db.commit()
 

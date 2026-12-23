@@ -301,6 +301,9 @@ def test_a_shortcut_is_named_and_not_followed(library, tmp_path, fake_google, ca
     (library / "Work/broken.pdf").write_bytes(b"here now")
     s = run.copy_library(options(library, dest, fake_google)).summary
     assert not {"link", "source_gone"} & set(s["counts"]) and (dest / "Work/broken.pdf").read_bytes() == b"here now"
+    # nor does `gdocout report` list one that's gone
+    assert cli.main(["report", str(dest), "--json"]) == run.EXIT_OK
+    assert json.loads(capsys.readouterr().out)["files"] == s["files"] == 13
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")

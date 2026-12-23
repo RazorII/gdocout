@@ -443,6 +443,7 @@ class _Run:
         self._allocate(merged.values())
         _apply_selection(merged.values(), self.o.selection)
         self.state.set("moved", self.moved)
+        self.state.forget(rel for rel in old if rel not in merged)  # or `gdocout report` would still list them
         self.state.save(merged.values())
         self.state.commit()
         s = inventory.summary(merged.values())
