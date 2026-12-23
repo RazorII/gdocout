@@ -544,8 +544,8 @@ def test_what_was_on_its_way_when_the_disk_filled_up_is_kept(lib, monkeypatch):
 
 def test_sqlites_own_words_for_a_full_disk(lib, monkeypatch, capsys):
     """The other tests act it out; here SQLite itself runs out of pages, and says so as it does for a disk."""
-    for i in range(300):
-        (lib.src / f"{i} {'long name ' * 15}.txt").write_bytes(b"x")
+    for i in range(600):  # many short names: a long one with its folders can be more than Windows takes
+        (lib.src / f"{i}.txt").write_bytes(b"x")
     init = run.State.__init__
 
     def small(self, path):
