@@ -368,6 +368,50 @@ def test_a_name_that_waits_behind_a_link_is_not_given_away(library, tmp_path, fa
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize("seen", [False, True], ids=["at once", "after a run that saw the link"])
+def test_a_copy_0_1_5_lost_sight_of_is_known_again(lib, tmp_path, seen):
+    """0.1.5 called a link a system file, but its row still says what the copy is called and what's in it."""
+    lib.run()
+    original, aside = lib.src / lib.rel, tmp_path / "aside"
+    original.rename(aside)
+    os.symlink(tmp_path / "Team", original)
+    facts = {"last": {"h": lib.row()["facts"]["sha256"], "s": aside.stat().st_size, "t": lib.time}}
+    con = sqlite3.connect(str(lib.dest / ".gdocout/state.db"))
+    con.execute("UPDATE files SET status = 'ignored', out_size = NULL, facts = ?", (json.dumps(facts),))
+    con.commit()
+    con.close()
+    if seen:
+        assert lib.run()["counts"] == {"link": 1}
+    original.unlink()
+    assert lib.run()["counts"] == {"source_gone": 1} and lib.row()["out_rel"] == lib.name
+    aside.rename(original)
+    lib.new_version()
+    lib.run()
+    lib.expect(old=lib.version)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_link_names_the_page_of_the_file_that_was_there(library, tmp_path, fake_google):
+    dest, secret, name = tmp_path / "Copy", library / "Work/Secret.gdoc", "Work/Secret (Google Docs link).html"
+
+    def look():
+        run.copy_library(options(library, dest, fake_google))
+        rows = [json.loads(line) for line in (dest / ".gdocout/files.jsonl").read_text(encoding="utf-8").splitlines()]
+        return next((r["status"], r["link_rel"], (dest / name).exists()) for r in rows if r["rel"] == "Work/Secret.gdoc")
+
+    assert look() == ("not_shared", name, True)
+    secret.rename(tmp_path / "aside")
+    os.symlink(tmp_path / "Team", secret)
+    for _ in range(2):
+        assert look() == ("link", name, True)
+    assert '"was"' not in (dest / "gdocout-report.html").read_text(encoding="utf-8")  # that's only for gdocout itself
+    secret.unlink()
+    assert look() == ("source_gone", "", False)
+    (tmp_path / "aside").rename(secret)
+    assert look() == ("not_shared", name, True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
 def test_a_shortcut_can_be_left_out_by_its_name(library, tmp_path, fake_google):
     os.symlink(tmp_path, library / "Books")
     os.symlink(tmp_path / "nothing.pdf", library / "Work/broken.pdf")

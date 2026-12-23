@@ -446,7 +446,7 @@ class _Run:
             if keep:
                 self._look_after(prev)
         for rel, prev in old.items():
-            if rel not in new and prev.status != IGNORED:
+            if rel not in new and (prev.status != IGNORED or _names(prev)):  # 0.1.5 called links that too, whatever they had been
                 if prev.link_rel:
                     self._know_page(prev)
                 prev.status, prev.note = SOURCE_GONE, "It was in the folder during an earlier run, but isn't any more."
