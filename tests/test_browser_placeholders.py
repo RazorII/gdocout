@@ -4,6 +4,7 @@ Every address and token here is made up. Time is faked where a test waits for do
 put files down when the program looks at the clock's next step, not when a real second has passed.
 """
 
+import errno
 import json
 import os
 import plistlib
@@ -559,6 +560,15 @@ def test_single_misses_do_not_end_the_asking():
     out = placeholders.fetch_all([(n, 0) for n in range(100)], workers=1,
                                  fetch=lambda path, size: (asked.append(path) or path % placeholders.GIVE_UP == 0, ""))
     assert len(asked) == 100 and sum(ok for ok, _ in out) == 13
+
+
+@pytest.mark.parametrize("error, says", [
+    ("ETIMEDOUT, 'Operation timed out'", "Google Drive didn't deliver it. Is Drive running and signed in?"),
+    ("EACCES, 'Permission denied'", f"reading it failed: PermissionError: [Errno {errno.EACCES}] Permission denied"),
+], ids=["drive-is-not-running", "other"])
+def test_a_read_that_fails(tmp_path, monkeypatch, error, says):
+    monkeypatch.setattr(placeholders, "READ_ALL", f"import errno\nraise OSError(errno.{error})\n")
+    assert placeholders.fetch_one(tmp_path / "far.pdf", 0) == (False, says)
 
 
 def test_time_limits_grow_with_size():

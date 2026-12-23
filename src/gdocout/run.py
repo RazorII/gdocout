@@ -67,7 +67,9 @@ FOLDER_HERE = "A folder already has this name, so the file is beside it: {}."
 FOLDER_MOVED = "The name of a folder was already taken in the copy, so this file is in {}."
 LEFT_ALONE = "The file that was here was changed or isn't gdocout's, so it stays as it is. The new version is beside it: {}."
 OLDER = "It changed since the last copy, but only a placeholder is on this computer. The copy still holds the older version."
+STOPPED_BY_HAND = "Stopped by hand. Everything finished so far is saved; run the same command again to continue."
 NOT_ALLOWED = (errno.EACCES, errno.EPERM, errno.EROFS)
+NO_ROOM = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))  # a full disk, or a quota that's used up
 EXPORTS_PER_MINUTE = 140  # measured 2026-10-24 end to end on 200 files, slow start included (8 at once peaks near 220)
 
 
@@ -147,6 +149,16 @@ def _readable_dir(path: Path, what: str) -> None:
         raise RunError(f"{path} isn't a folder.") from None
 
 
+VOLUMES = Path("/Volumes")  # where a Mac puts every drive that's connected
+
+
+def check_drive(dst: Path) -> None:
+    """On a Mac, a drive that isn't connected has no folder there, and making one would only hide that."""
+    drive = next((p for p in (dst, *dst.parents) if p.parent == VOLUMES), None)
+    if sys.platform == "darwin" and drive and not os.path.lexists(drive):
+        raise RunError(f"{drive} isn't there. Connect the drive, then run the same command again.")
+
+
 def check_paths(source: Path, dest: Path) -> Tuple[Path, Path]:
     src = source.expanduser().resolve()
     dst = dest.expanduser().resolve()
@@ -159,6 +171,7 @@ def check_paths(source: Path, dest: Path) -> Tuple[Path, Path]:
         raise RunError("The destination can't contain the folder being copied. Choose a separate, empty folder.")
     if os.path.exists(dst) and not os.path.isdir(dst):
         raise RunError(f"{dest} exists and isn't a folder.")
+    check_drive(dst)
     above = next((p for p in dst.parents if os.path.lexists(p)), None)
     if above and not os.path.isdir(above):
         raise RunError(f"{above} exists and isn't a folder.")
@@ -238,7 +251,7 @@ def copy_library(opts: Options) -> RunResult:
     try:
         _ready(dst / REPORT_NAME)  # without the report no run can end well, so this is found out first
     except OSError as err:
-        raise DiskFull() if err.errno == errno.ENOSPC else RunError(f"couldn't create {opts.dest} ({err.strerror or err})") from None
+        raise DiskFull() if err.errno in NO_ROOM else RunError(f"couldn't create {opts.dest} ({err.strerror or err})") from None
     db, state = dst / STATE_DIR / "state.db", None
     try:
         state = State(db)
@@ -256,11 +269,12 @@ def copy_library(opts: Options) -> RunResult:
         state.set("version", __version__)
         if not state.get("started"):
             state.set("started", time.strftime("%Y-%m-%d %H:%M:%S"))
+        state.commit()  # looking through the folder can take a while, and until then nobody else could write to the record
         return _Run(opts, src, dst, state).go()
     except sqlite3.Error as err:
         raise saving_failed(db, err) from None
     except OSError as err:
-        if err.errno == errno.ENOSPC:
+        if err.errno in NO_ROOM:
             raise DiskFull() from None
         raise
     finally:
@@ -283,7 +297,7 @@ class _Run:
         self.lock = threading.Lock()  # for `names`: downloads run at the same time
         self.names: Set[str] = set()
         # Folder -> where it is in the copy, for those that couldn't have their own name.
-        self.moved: Dict[str, str] = json.loads(state.get("moved") or "{}")
+        self.moved: Dict[str, str] = state.get_dict("moved")
         self.every = opts.progress_every or (5.0 if sys.stderr.isatty() else 30.0)
         self.live: Dict[str, object] = {"stage": "looking", "done": 0, "total": 0}
         self.said: Set[str] = set()
@@ -319,7 +333,7 @@ class _Run:
                 self._browser_stage(entries)
         except KeyboardInterrupt:
             self.pacer.stop("interrupted")
-            self.stopped = "Stopped by hand. Everything finished so far is saved; run the same command again to continue."
+            self.stopped = STOPPED_BY_HAND
             code = EXIT_INTERRUPTED
         except DiskFull as e:
             self.stopped = str(e)
@@ -336,9 +350,9 @@ class _Run:
                 self.stopped = self.pacer.stop_reason
                 code = EXIT_THROTTLED
             summary = self._summary(entries)
-            self._write_report(entries, summary)
-            self.state.set("summary", summary)
+            self.state.set("summary", summary)  # first, so that `gdocout report` has it if the report can't be written now
             self.state.commit()
+            self._write_report(entries, summary)
         except (RunError, sqlite3.Error) as err:
             err = saving_failed(self.state.path, err)
             if code == EXIT_INTERRUPTED:  # whoever pressed Ctrl-C hears about the trouble, and the exit code still says it
@@ -456,7 +470,8 @@ class _Run:
             there, n = before.get(d, home), 2
             if there.rpartition("/")[0] != home.rpartition("/")[0]:  # the folder around it has moved since
                 there = home
-            blocked = self._there(there) or inventory.norm(there) in map(inventory.norm, self.moved.values())
+            path = self.dst / there  # one that can't be seen now is no reason to move the folder
+            blocked = os.path.lexists(path) and not os.path.isdir(path) or inventory.norm(there) in map(inventory.norm, self.moved.values())
             while blocked:
                 there, n = f"{home} ({n})", n + 1
                 blocked = os.path.lexists(self.dst / there) or inventory.norm(there) in used
@@ -479,8 +494,7 @@ class _Run:
 
     # -- what an earlier run left -------------------------------------------
     def _there(self, rel: str) -> bool:
-        path = self.dst / rel
-        return bool(rel) and os.path.lexists(path) and not path.is_dir()
+        return bool(rel) and not _gone(self.dst / rel) and not os.path.isdir(self.dst / rel)
 
     def _evidence(self, rel: str, facts: Dict[str, object], size: Optional[int], mtime: float) -> Dict[str, object]:
         """What to remember about the file under a name while its next version isn't there yet."""
@@ -494,7 +508,7 @@ class _Run:
         maybe = [x for x in facts.get("next") or [] if self._there(x[0])]
         if maybe:
             out["next"] = maybe
-        beside = [r for r in facts.get("beside") or [] if _stamp(self.dst / r)]
+        beside = [r for r in facts.get("beside") or [] if not _gone(self.dst / r)]
         if beside:
             out["beside"] = beside
         return out
@@ -538,7 +552,11 @@ class _Run:
         for x, rel, facts in ((None, e.out_rel, e.facts), *((x, x["o"], x.get("f") or {}) for x in e.extra.values())):
             hashes = [h for h in (facts.get("sha256") or (facts.get("last") or {}).get("h"),) if h]
             for r in facts.get("beside") or []:
-                if hashes and _is_ours(self.dst / r, hashes):
+                try:
+                    ours = hashes and _is_ours(self.dst / r, hashes)
+                except OSError:  # its folder is closed at the moment, so it stays as it was
+                    continue
+                if ours:
                     facts["beside"] = [b for b in facts["beside"] if b != r]
                     if x is None:
                         e.out_rel = r
@@ -589,7 +607,7 @@ class _Run:
         self._look_after_extras(e, e.mtime)
         for facts in (e.facts, *(x.get("f") or {} for x in e.extra.values())):
             if facts.get("beside"):
-                facts["beside"] = [r for r in facts["beside"] if _stamp(self.dst / r)]
+                facts["beside"] = [r for r in facts["beside"] if not _gone(self.dst / r)]
         self._note_missing_hashes(e)
         self._note_left_alone(e)
 
@@ -604,6 +622,8 @@ class _Run:
                 continue
             try:
                 st = os.lstat(self.dst / rel)
+                if inventory.is_placeholder(st):  # the copy is in a cloud folder; reading it would download it
+                    continue
                 if stat.S_ISREG(st.st_mode) and st.st_size == size and _near(st.st_mtime, e.mtime):
                     facts["sha256"] = _sha256(self.dst / rel)
             except OSError:
@@ -652,6 +672,8 @@ class _Run:
                     self._swap(e, part, self.dst / rel, now, last)
                 except OSError as err:
                     if err.errno in NOT_ALLOWED and now:
+                        if _holds(self.dst / rel, digest):  # only the original's date moved: nothing to replace
+                            return _Placed(self.dst / rel, rel, digest, left, kept=True)
                         raise _Blocked(_kept(self.dst / rel, err.strerror)) from None
                     raise
                 return _Placed(self.dst / rel, rel, digest, left)
@@ -804,7 +826,7 @@ class _Run:
         except _Blocked as err:
             e.status, e.note = FAILED, str(err)
         except OSError as err:  # from here on it's the copy that makes trouble
-            if err.errno == errno.ENOSPC:
+            if err.errno in NO_ROOM:
                 raise DiskFull() from None
             e.status = FAILED
             e.note = _closed(dst.parent, err.strerror) if err.errno in NOT_ALLOWED else f"couldn't copy it ({err.strerror or err})"
@@ -848,7 +870,7 @@ class _Run:
         results: "queue.Queue[tuple]" = queue.Queue()
         for it in items:
             work.put(it)
-        finished = threading.Event()
+        finished, full = threading.Event(), threading.Event()
 
         def note(*args) -> None:
             """Have the main thread save something, and wait until it has."""
@@ -885,10 +907,12 @@ class _Run:
                 except _Blocked as err:
                     out = fetch.Outcome(OK, FAILED, note=str(err))
                 except OSError as err:
-                    if err.errno == errno.ENOSPC:
-                        out = fetch.Outcome(OK, FAILED, note="the destination ran out of space")
-                    else:
-                        out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
+                    if err.errno in NO_ROOM:  # nothing else fits either, so Google isn't asked for the rest
+                        full.set()
+                        self.pacer.stop()
+                        work.put((e, fmt))  # back in line, where the other workers find it and stop as well
+                        return
+                    out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
                 except Exception as err:  # never lose a file's record to a surprise
                     out = fetch.Outcome(OK, FAILED, note=f"unexpected error: {err.__class__.__name__}: {err}")
                 self.pacer.release(started, out.signal, out.retry_after)
@@ -914,7 +938,7 @@ class _Run:
             while handled < len(items):
                 if self.cancel.is_set():
                     self.pacer.stop()
-                if self.pacer.stopped and all(not th.is_alive() for th in threads):
+                if self.pacer.stopped and all(not th.is_alive() for th in threads) and results.empty():
                     break
                 try:
                     got = results.get(timeout=0.5)
@@ -964,6 +988,8 @@ class _Run:
                     pass
             self.exported += handled
             self.export_seconds += time.monotonic() - t0
+        if full.is_set():
+            raise DiskFull()
 
     def _fetch_placeholders(self, merged: Dict[str, Entry]) -> None:
         """Google's shortcut files always: they're tiny, and without them no Google file can be downloaded."""
@@ -1083,7 +1109,7 @@ class _Run:
         except _Blocked as err:
             return _Fetched(str(err), blocked=True)
         except OSError as err:
-            if err.errno == errno.ENOSPC:
+            if err.errno in NO_ROOM:
                 raise DiskFull() from None
             return _Fetched(f"it couldn't be saved ({err.strerror or err})")
         before = browser.snapshot(folder)
@@ -1122,7 +1148,7 @@ class _Run:
         except _Blocked as err:
             return _Fetched(f"{err} The download is still in {folder}.", blocked=True)
         except OSError as err:
-            if err.errno == errno.ENOSPC:
+            if err.errno in NO_ROOM:
                 raise DiskFull() from None
             return _Fetched(f"{got.name} couldn't be saved ({err.strerror or err}); it was left in {folder}")
         finally:
@@ -1162,7 +1188,8 @@ class _Run:
                 if e.link_rel and e.status not in (PENDING, FAILED, SKIPPED):  # its fate changed; the page would mislead
                     self._remove_page(e)
                 continue
-            if not e.link_rel:
+            first = not e.link_rel
+            if first:
                 kind = google.KINDS[e.kind]
                 parent = "" if self.o.flat else self.moved.get(e.parent, e.parent)
                 base = inventory.google_base(e)
@@ -1189,11 +1216,11 @@ class _Run:
                 os.replace(part, path)
                 fetch.unhide(path)
             except OSError as err:
-                if err.errno == errno.ENOSPC:
+                if err.errno in NO_ROOM:
                     raise DiskFull() from None
                 if err.errno in NOT_ALLOWED:
                     self._say_once(str(saving_failed(path, err)))
-                if not self._there(e.link_rel):  # an earlier page is still this file's
+                if not self._there(e.link_rel) or first and not os.path.exists(path):  # an earlier page is still this file's
                     e.link_rel = ""
             finally:
                 _discard(part)
@@ -1328,7 +1355,7 @@ class _Placed:
     rel: str
     sha256: str
     left: List[str] = field(default_factory=list)  # what was there under the names it would have had, and stayed
-    kept: bool = False  # there was nothing new, so the user's own version is still there
+    kept: bool = False  # there was nothing new, so what was there is still there: the user's own version, or a locked copy
 
 
 @dataclass
@@ -1380,7 +1407,7 @@ def saving_failed(path: Path, err: Exception) -> RunError:
         return err
     if isinstance(err, sqlite3.Error):
         return _record_failed(path, str(err))
-    if err.errno == errno.ENOSPC:
+    if err.errno in NO_ROOM:
         return DiskFull()
     if err.errno not in NOT_ALLOWED:
         return RunError(f"couldn't save {path} ({err.strerror or err})")
@@ -1457,11 +1484,23 @@ def _discard(part: Path) -> None:
         pass
 
 
+def _gone(path: Path) -> bool:
+    """Whether there's nothing under this name. In a folder that's closed at the moment nothing can be seen, but that
+    doesn't mean it's gone."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def _stamp(path: Path) -> Tuple[int, ...]:
-    """Tells whether a file was written to: () when there's none."""
+    """Tells whether a file was written to: () when there's none. Where that can't be seen, it raises the error."""
     try:
         st = os.lstat(path)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return ()
     return st.st_size, st.st_mtime_ns
 
@@ -1498,6 +1537,13 @@ def _is_ours(path: Path, hashes: List[str], last: Optional[Dict[str, object]] = 
     except OSError:
         pass
     return None
+
+
+def _holds(path: Path, digest: str) -> bool:
+    try:
+        return _sha256(path) == digest
+    except OSError:
+        return False
 
 
 def _sha256(path: Path) -> str:

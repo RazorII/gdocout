@@ -1032,16 +1032,29 @@ def test_files_of_013_get_their_hash_once(from_013, fake_google, monkeypatch):
     assert res.summary["attention"]["edited_copies"]["examples"] == ["Notes.txt", "Report.docx", "Report.pdf"]
 
 
-def test_an_edited_file_of_013_gets_no_hash(from_013, fake_google):
+@pytest.mark.parametrize("how", ["other size", "same size"])
+def test_an_edited_file_of_013_gets_no_hash(from_013, fake_google, how):
+    """A hash would call the edit gdocout's own. With the size unchanged, the time gives it away."""
     src, dest, old, change = from_013
-    for n in ("Report.docx", "Report.pdf"):
-        (dest / n).write_bytes(EDIT)
+    edits = {n: EDIT if how == "other size" else old[n][:-1] + b"x" for n in ("Report.docx", "Report.pdf")}
+    for n, data in edits.items():
+        (dest / n).write_bytes(data)
     run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
     row = json.loads((dest / ".gdocout/files.jsonl").read_text(encoding="utf-8").splitlines()[1])
     assert row["rel"] == "Report.gdoc" and "sha256" not in row["facts"] and "sha256" not in row["extra"]["pdf"]["f"]
     change()
     run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
-    assert (dest / "Report.docx").read_bytes() == (dest / "Report.pdf").read_bytes() == EDIT
+    assert all((dest / n).read_bytes() == data for n, data in edits.items())
+
+
+def test_a_file_of_013_that_is_only_a_placeholder_in_the_copy_is_not_read_for_its_hash(from_013, fake_google, monkeypatch):
+    """The copy can be in a cloud folder too, and reading a file there would download it."""
+    src, dest, old, _ = from_013
+    away = {os.lstat(dest / n).st_ino for n in old}
+    monkeypatch.setattr(inventory, "is_placeholder", lambda st: st.st_ino in away)
+    monkeypatch.setattr(run, "_sha256", lambda p: pytest.fail(f"read {p.name}"))
+    res = run.copy_library(options(src, dest, fake_google, formats=WORD_AND_PDF))
+    assert res.code == run.EXIT_OK and res.summary["counts"] == {"copied": 1, "converted": 1}
 
 
 @pytest.mark.parametrize("how", ["other size", "same size", "same time", "the original's new time"])

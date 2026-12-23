@@ -22,7 +22,8 @@ SF_DATALESS = 0x40000000  # macOS: contents live in the cloud only
 WIN_PLACEHOLDER = 0x400000 | 0x40000 | 0x1000  # RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
 
 ONLY_A_PLACEHOLDER = "only a placeholder is on this computer"
-JUNK_FILES = {".ds_store", "desktop.ini", "thumbs.db", "icon\r", ".localized", ".gdocout-partial"}
+JUNK_FILES = {".ds_store", "desktop.ini", "thumbs.db", "icon\r", ".localized"}
+JUNK_ENDING = ".gdocout-partial"  # half-written files of gdocout's own; in the copy, every run clears them away
 JUNK_DIRS = {".tmp.drivedownload", ".tmp.driveupload", ".gdocout", ".trash", ".trashes", "$recycle.bin"}
 MAYBE_STUB = re.compile(r"^\.g[a-z]{2,8}$")
 
@@ -104,7 +105,7 @@ def classify(path: Path, rel: str, name: str) -> Entry:
     if not stat.S_ISREG(st.st_mode):
         e.status, e.note = IGNORED, "not an ordinary file"
         return e
-    if name.lower() in JUNK_FILES or name.startswith("~$") or (name.startswith(".~lock.") and name.endswith("#")):
+    if name.lower() in JUNK_FILES or name.lower().endswith(JUNK_ENDING) or name.startswith("~$") or (name.startswith(".~lock.") and name.endswith("#")):
         e.status, e.note = IGNORED, "kept by the operating system or an app for itself"
         return e
     kind_name = google.STUB_EXTENSIONS.get(ext_l)

@@ -139,6 +139,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     except (run.RunError, UsageError) as e:
         print(f"gdocout: {e}", file=sys.stderr)
         return getattr(e, "code", run.EXIT_USAGE)
+    except KeyboardInterrupt:  # anywhere a run doesn't expect it: while looking through the folder, or writing the report
+        print("gdocout: " + (run.STOPPED_BY_HAND if args.cmd == "copy" else "Stopped. Run the same command again to continue."),
+              file=sys.stderr)
+        return run.EXIT_INTERRUPTED
     return run.EXIT_USAGE
 
 
@@ -261,7 +265,7 @@ def _report(args) -> int:
         st = State(db)
         try:
             entries = list(st.load().values())
-            summary = json.loads(st.get("summary") or "{}")
+            summary = st.get_dict("summary")
         finally:
             st.close()
     except sqlite3.Error as err:
@@ -277,6 +281,7 @@ def _report(args) -> int:
 def _link(args) -> int:
     formats = parse_formats(args.format, args.pdf, allow_bare=True)
     dest = args.dest.expanduser().resolve()
+    run.check_drive(dest)
     try:
         dest.mkdir(parents=True, exist_ok=True)
     except FileExistsError as e:  # Windows says this about a file further up the path too, and names that file
