@@ -41,6 +41,7 @@ def stranger(tmp_path):
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     try:
         r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                            "-addext", "basicConstraints=critical,CA:TRUE",  # Python 3.13 wants it, Apple's openssl leaves it out
                             "-keyout", str(key), "-out", str(cert)], capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         pytest.skip("needs the openssl command")
@@ -114,7 +115,7 @@ def test_with_apples_list_a_stranger_still_gets_pythons_words(tmp_path, stranger
     assert out.status == FAILED and "CERTIFICATE_VERIFY_FAILED" in out.note and "Install Certificates" not in out.note
 
 
-POINTS = "{} points to {}, which isn't there, can't be read or holds no certificates. Correct or remove that setting, then run the same command again."
+POINTS = "{} points to {}, which isn't there, can't be read or holds no certificates Python can use. Correct or remove that setting, then run the same command again."
 EMPTY = "{} is set but empty. Correct or remove that setting, then run the same command again."
 
 

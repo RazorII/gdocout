@@ -96,7 +96,7 @@ def _useless_setting() -> str:
     for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
         value = os.environ.get(name)
         if value is not None:
-            what = f"points to {value}, which isn't there, can't be read or holds no certificates" if value else "is set but empty"
+            what = f"points to {value}, which isn't there, can't be read or holds no certificates Python can use" if value else "is set but empty"
             return f"{name} {what}. Correct or remove that setting, then run the same command again."
     return ""
 
