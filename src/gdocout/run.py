@@ -1495,9 +1495,10 @@ def _gone(path: Path) -> bool:
 
 def _stamp(path: Path) -> Tuple[int, ...]:
     """Tells whether a file was written to: () when there's none. Where that can't be seen, it raises the error."""
-    if _gone(path):
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
         return ()
-    st = os.lstat(path)
     return st.st_size, st.st_mtime_ns
 
 
