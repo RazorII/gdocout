@@ -1,10 +1,13 @@
 """The copy as a place that can't always be written to: locked and read-only files, closed folders, a full disk."""
 
+import errno
+import json
 import os
+import sqlite3
 import stat
 
 import pytest
-from test_run import Library, quick_goodbye  # noqa: F401
+from test_run import EDIT, Library, quick_goodbye  # noqa: F401
 
 from gdocout import run
 
@@ -62,3 +65,72 @@ def test_a_locked_leftover_of_an_older_version_goes(lib):
     lib.run()
     assert not left.exists()
     lib.expect(old=1)
+
+
+@pytest.fixture
+def like_windows(monkeypatch):
+    """Windows doesn't put a file in the place of a read-only one. Elsewhere that's no obstacle, so it's acted out."""
+    replace = os.replace
+
+    def refuse(a, b):
+        if os.path.exists(b) and not os.stat(b).st_mode & stat.S_IWRITE:
+            raise PermissionError(errno.EACCES, "Access is denied", str(a), None, str(b))
+        replace(a, b)
+
+    monkeypatch.setattr(os, "replace", refuse)
+
+
+def read_only(path):
+    os.chmod(path, stat.S_IREAD)
+
+
+@pytest.mark.parametrize("still", [True, False], ids=["and-is-again", "and-is-not-any-more"])
+def test_the_original_was_read_only_and_then_changed(lib, like_windows, still):
+    original, copy = lib.src / lib.rel, lib.dest / lib.name
+    read_only(original)
+    lib.run()
+    assert not copy.stat().st_mode & stat.S_IWRITE
+    for version in (2, 3):
+        os.chmod(original, stat.S_IREAD | stat.S_IWRITE)
+        lib.new_version()
+        if still:
+            read_only(original)
+        lib.run()
+        lib.expect(old=version)
+        assert lib.res.code == run.EXIT_OK and bool(copy.stat().st_mode & stat.S_IWRITE) is not still
+
+
+def test_a_read_only_copy_of_an_older_version_is_replaced_while_the_original_is_read_only_too(lib, like_windows):
+    original = lib.src / lib.rel
+    read_only(original)
+    lib.run()
+    forget(lib, "ro")  # 0.1.4 didn't note it
+    os.chmod(original, stat.S_IREAD | stat.S_IWRITE)
+    lib.new_version()
+    read_only(original)
+    lib.run()
+    lib.expect(old=2)
+
+
+def test_a_read_only_copy_the_user_edited_stays(lib, like_windows):
+    original, copy = lib.src / lib.rel, lib.dest / lib.name
+    read_only(original)
+    lib.run()
+    os.chmod(copy, stat.S_IREAD | stat.S_IWRITE)
+    lib.edit()
+    read_only(copy)
+    os.chmod(original, stat.S_IREAD | stat.S_IWRITE)
+    lib.new_version()
+    lib.run()
+    lib.expect(old=EDIT, new=2)
+    assert not copy.stat().st_mode & stat.S_IWRITE
+
+
+def forget(lib, *names):
+    """Take facts out of the record, as if an older version had written it."""
+    con = sqlite3.connect(str(lib.dest / ".gdocout/state.db"))
+    for rel, text in con.execute("SELECT rel, facts FROM files").fetchall():
+        facts = {k: v for k, v in json.loads(text).items() if k not in names}
+        con.execute("UPDATE files SET facts = ? WHERE rel = ?", (json.dumps(facts), rel))
+    con.commit()
+    con.close()

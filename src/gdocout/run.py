@@ -21,7 +21,8 @@ besides what a file is like: "last", what gdocout last put under this name (h:
 SHA-256, s: size, t: time), kept while a newer version isn't there yet; "next",
 the names and hashes of files about to be put in place, saved before that's done,
 so a run killed right after it leaves nothing unknown; "beside", the files that
-were left alone; and "page", the hashes of the link page.
+were left alone; "page", the hashes of the link page; and "ro", that gdocout made
+the copy read-only because its original was.
 """
 
 from __future__ import annotations
@@ -418,7 +419,7 @@ class _Run:
         last = facts.get("last")
         if self._there(rel):  # for a file that's gone there's nothing to recognise
             if "sha256" in facts or size is not None:  # 0.1.3 kept no hash of converted files
-                last = {"h": facts.get("sha256") or "", "s": size, "t": mtime}
+                last = {"h": facts.get("sha256") or "", "s": size, "t": mtime, **({"ro": True} if facts.get("ro") else {})}
             if last:
                 out["last"] = last
         maybe = [x for x in facts.get("next") or [] if self._there(x[0])]
@@ -557,9 +558,30 @@ class _Run:
                 rel, now = self._free_name(e, rel, hashes)
             (note or self._note_next)(e, fmt, rel, digest)
             if _stamp(self.dst / rel) == now:
-                os.replace(part, self.dst / rel)
+                self._swap(e, part, self.dst / rel, now, last)
                 return _Placed(self.dst / rel, rel, digest, left)
             seen = now
+
+    def _swap(self, e: Entry, part: Path, path: Path, stamp: Tuple[int, ...], last: Optional[Dict[str, object]]) -> None:
+        """Put a file in the place of gdocout's own, unchanged one.
+
+        Windows refuses that when the one that's there is read-only. If it got that from its original, it's taken off
+        first. If the user made it read-only, it stays.
+        """
+        try:
+            os.replace(part, path)
+        except PermissionError:
+            if e.is_google or not (last and last.get("ro") or _read_only(self.src / e.rel)) or not _read_only(path):
+                raise
+            mode = os.stat(path).st_mode
+            os.chmod(path, mode | stat.S_IWRITE)
+            try:
+                if _stamp(path) != stamp:  # written to just now
+                    raise
+                os.replace(part, path)
+            except OSError:
+                os.chmod(path, mode)
+                raise
 
     def _note_next(self, e: Entry, fmt: Optional[str], rel: str, digest: str) -> None:
         """Save what's about to be put in place, while the file isn't there yet. For the main thread only."""
@@ -669,7 +691,7 @@ class _Run:
             placed = self._place(e, None, part, digest)
             fetch.unhide(placed.path)
             e.status, e.out_size, e.note = COPIED, st.st_size, ""
-            self._record(e, None, {}, placed)
+            self._record(e, None, {"ro": True} if _read_only(placed.path) else {}, placed)
         except _Mismatch:
             e.status, e.note = FAILED, "the copy's SHA-256 didn't match the original; it was not kept"
         except PermissionError as err:
@@ -1229,6 +1251,13 @@ def _stamp(path: Path) -> Tuple[int, ...]:
     except OSError:
         return ()
     return st.st_size, st.st_mtime_ns
+
+
+def _read_only(path: Path) -> bool:
+    try:
+        return not os.stat(path).st_mode & stat.S_IWRITE
+    except OSError:
+        return False
 
 
 def _near(a: float, b: float) -> bool:
