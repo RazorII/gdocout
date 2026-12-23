@@ -22,7 +22,7 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
 - **With `--browser`, it looks at a few more things.** To know which download is the right one, it reads the address the browser noted on new files in the downloads folder, and their names. If no browser is named, it asks the system which one is the default (`osascript` on a Mac, `xdg-settings` on Linux, a system call on Windows) and where the downloads folder is. With Chrome, Edge or Brave, named or as the default, it also reads two of that browser's settings files, `Local State` and `Preferences`, and uses only the profile's name and the download folder from them. It never opens the files that hold cookies, history or passwords.
 - **It reads the folder the user names and writes only into the destination the user names.** Claude asks for the destination every time.
 - **The window** is a page gdocout serves to the user's own browser at `127.0.0.1` (this computer only, with a random secret in the address). Its folder buttons open the system's own folder dialog, through `osascript`, PowerShell, `zenity` or `kdialog`.
-- With `--fetch-placeholders`, it reads files that Google Drive for desktop keeps only as placeholders, so that Drive downloads them. A second Python process does each read, with a time limit.
+- When Google Drive for desktop keeps Google's shortcut files (`.gdoc` and so on) only as placeholders, a copy reads them, so that Drive downloads them. With `--fetch-placeholders`, it does the same for ordinary files. A second Python process does each read, with a time limit.
 
 ## Examples
 

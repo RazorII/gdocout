@@ -100,7 +100,7 @@ class Options:
     start_workers: int = 2
     recheck: bool = False  # ask Google again about files that were refused before
     links: bool = True  # leave a small .html link page where a Google file couldn't be saved
-    fetch_placeholders: bool = False  # ask Google Drive to download files that are only placeholders
+    fetch_placeholders: bool = False  # ask Google Drive for ordinary files that are only placeholders, too
     browser: Optional[str] = None  # "default", "chrome", …: download refused files through the user's signed-in browser
     # where that browser saves downloads; unset, it's found by itself for Chrome, Edge and Brave, named above or the
     # default. Otherwise it's the system's downloads folder.

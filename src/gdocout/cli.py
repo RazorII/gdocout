@@ -74,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--limit", type=int, metavar="N", help="download at most N Google files this run (a sample, to check sharing first)")
     c.add_argument("--recheck", action="store_true", help="ask Google again about files it refused before (after an owner changed sharing)")
     c.add_argument("--no-links", action="store_true", help="don't leave a link page where a Google file couldn't be saved")
-    c.add_argument("--fetch-placeholders", action="store_true", help="ask Google Drive to download files that are only placeholders on this computer (Drive must be running and signed in)")
+    c.add_argument("--fetch-placeholders", action="store_true", help="also ask Google Drive to download ordinary files that are only placeholders on this computer (Drive must be running and signed in); Google's own shortcut files are always asked for")
     c.add_argument("--browser", nargs="?", const="default", choices=["default", *browser.BROWSERS], help="for files that aren't shared by link: download them through your web browser, signed in to Google with an account that can open them (recommended: the account Google Drive uses). Optionally name the browser")
     c.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave; otherwise your system's downloads folder)")
     c.add_argument("--max-workers", type=int, default=8, metavar="N", help="most downloads at once (default 8; gdocout starts lower and works up)")
