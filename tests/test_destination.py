@@ -532,6 +532,23 @@ def test_other_trouble_with_the_record(lib, monkeypatch, capsys, why, says):
     assert said_by(lib, capsys) == (2, "gdocout: " + says.format(where if says == CLOSED else where / "state.db", why))
 
 
+def test_the_record_is_free_while_gdocout_looks_through_the_folder(lib, monkeypatch):
+    """That can take minutes, and another run that wants to save something meanwhile gives up after five seconds."""
+    walk, looked = run.inventory.walk, []
+
+    def look(source):
+        other = sqlite3.connect(str(lib.dest / ".gdocout/state.db"), timeout=0)
+        other.execute("BEGIN IMMEDIATE")
+        other.close()
+        looked.append(source)
+        return walk(source)
+
+    monkeypatch.setattr(run.inventory, "walk", look)
+    for _ in range(2):
+        lib.run()
+    assert len(looked) == 2
+
+
 @pytest.mark.parametrize("command", ["copy", "report"])
 def test_a_record_that_is_something_else(lib, capsys, command):
     lib.run()

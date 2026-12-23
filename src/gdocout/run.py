@@ -256,6 +256,7 @@ def copy_library(opts: Options) -> RunResult:
         state.set("version", __version__)
         if not state.get("started"):
             state.set("started", time.strftime("%Y-%m-%d %H:%M:%S"))
+        state.commit()  # looking through the folder can take a while, and until then nobody else could write to the record
         return _Run(opts, src, dst, state).go()
     except sqlite3.Error as err:
         raise saving_failed(db, err) from None
