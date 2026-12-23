@@ -4,6 +4,8 @@ Nothing here turns checking off, and nothing leaves this computer.
 """
 
 import http.server
+import json
+import os
 import ssl
 import subprocess
 import sys
@@ -24,9 +26,13 @@ APPROVED = (
 
 @pytest.fixture
 def no_certificates(tmp_path, monkeypatch):
-    """What python.org's Python for Mac is like before its Install Certificates step."""
-    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "nothing.pem"))
-    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "nothing"))
+    """What python.org's Python for Mac is like before its Install Certificates step: its usual places are empty."""
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    file, folder = str(tmp_path / "nothing.pem"), str(tmp_path / "nothing")
+    monkeypatch.setattr(ssl, "create_default_context", lambda: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    monkeypatch.setattr(ssl, "get_default_verify_paths", lambda: ssl.DefaultVerifyPaths(
+        None, None, "SSL_CERT_FILE", file, "SSL_CERT_DIR", folder))
 
 
 @pytest.fixture
@@ -95,7 +101,7 @@ def test_a_certificate_nobody_knows_keeps_pythons_own_words(tmp_path, stranger, 
     assert stranger.tries == 1
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has its own store, which these two settings don't empty")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has its own store, which is never empty")
 def test_no_certificate_at_all_is_said_in_plain_words(tmp_path, stranger, no_certificates, monkeypatch):
     monkeypatch.setattr(fetch, "APPLE_CERTIFICATES", str(tmp_path / "nothing.pem"))
     out = ask(stranger, tmp_path)
@@ -106,6 +112,66 @@ def test_no_certificate_at_all_is_said_in_plain_words(tmp_path, stranger, no_cer
 def test_with_apples_list_a_stranger_still_gets_pythons_words(tmp_path, stranger, no_certificates):
     out = ask(stranger, tmp_path)
     assert out.status == FAILED and "CERTIFICATE_VERIFY_FAILED" in out.note and "Install Certificates" not in out.note
+
+
+POINTS = "{} points to {}, which isn't there or holds no certificates. Correct or remove that setting, then run the same command again."
+EMPTY = "{} is set but empty. Correct or remove that setting, then run the same command again."
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has its own store, which is never empty")
+@pytest.mark.parametrize("name", ["SSL_CERT_FILE", "SSL_CERT_DIR"])
+@pytest.mark.parametrize("value", ["gone", "useless", ""])
+def test_a_setting_that_points_to_nothing_is_named(tmp_path, stranger, no_certificates, monkeypatch, name, value):
+    (tmp_path / "useless").mkdir()
+    if name == "SSL_CERT_FILE":
+        (tmp_path / "useless/list.pem").write_text("not a certificate")
+    path = str(tmp_path / value / "list.pem" if name == "SSL_CERT_FILE" else tmp_path / value) if value else ""
+    monkeypatch.setenv(name, path)
+    out = ask(stranger, tmp_path)
+    assert (out.signal, out.status, out.note) == (OK, FAILED, POINTS.format(name, path) if value else EMPTY.format(name))
+    assert stranger.tries == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has its own store, which these two settings don't empty")
+@pytest.mark.parametrize("value", ["", "/nowhere/company.pem"])
+def test_python_itself_takes_a_useless_setting_at_its_word(tmp_path, stranger, monkeypatch, value):
+    """No stand-in: this Python, with both settings useless. An empty one counts as set for Python too."""
+    monkeypatch.setenv("SSL_CERT_FILE", value)
+    monkeypatch.setenv("SSL_CERT_DIR", str(tmp_path / "nothing"))
+    assert ssl.create_default_context().cert_store_stats()["x509"] == 0
+    http = fetch.Http(timeout=5, rewrite=stranger.rewrite)
+    assert http.tls.cert_store_stats()["x509"] == 0  # not Apple's list in its place
+    assert http.tls.verify_mode == ssl.CERT_REQUIRED and http.tls.check_hostname
+    assert ask(stranger, tmp_path).note == (POINTS.format("SSL_CERT_FILE", value) if value else EMPTY.format("SSL_CERT_FILE"))
+
+
+def test_a_useless_setting_beside_one_that_works_is_no_trouble(tmp_path, stranger, monkeypatch):
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "cert.pem"))
+    monkeypatch.setenv("SSL_CERT_DIR", "")
+    stranger.rewrite = lambda url, was=stranger.rewrite: was(url).replace("127.0.0.1", "localhost")
+    r = fetch.Http(timeout=5, rewrite=stranger.rewrite).get("https://docs.google.com/")
+    assert r.status == 501 and not r.error  # it knows this server now, which can't answer anything
+
+
+def test_a_copy_names_the_setting_and_does_not_retry(tmp_path, stranger, no_certificates, monkeypatch):
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "gone.pem"))
+    stub(tmp_path / "Drive/a.gdoc", "okdoc1aaaaaa")
+    res = run.copy_library(run.Options(
+        source=tmp_path / "Drive", dest=tmp_path / "Copy", http=fetch.Http(timeout=5, rewrite=stranger.rewrite), retry_wait=0,
+        pacer=Pacer(start=1, maximum=1, min_gap=0, sleep_cap=0.01), say=lambda m: None))
+    assert res.code == run.EXIT_FAILED and res.summary["counts"] == {"failed": 1}
+    row = json.loads((tmp_path / "Copy/.gdocout/files.jsonl").read_text(encoding="utf-8"))
+    assert row["note"] == POINTS.format("SSL_CERT_FILE", tmp_path / "gone.pem") and stranger.tries == 1
+
+
+def test_several_folders_of_certificates_count(tmp_path, monkeypatch):
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setenv("SSL_CERT_DIR", os.pathsep.join([str(tmp_path / "one"), str(tmp_path / "two")]))
+    empty = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    assert not fetch._holds_certificates(empty)
+    (tmp_path / "two/0a1b2c3d.0").write_text("a certificate")
+    assert fetch._holds_certificates(empty)
 
 
 def test_a_folder_of_certificates_counts(tmp_path, monkeypatch):
