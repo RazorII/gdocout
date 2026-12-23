@@ -1635,6 +1635,24 @@ def test_no_link_page_points_to_another_document_while_drive_is_off(lib, new, ed
         drive.running = False
 
 
+@pytest.mark.parametrize("choice", [{"exclude": ["Form*"]}, {"only": ["pdf"]}, {"skip": ["google"]}, {"files": {"report.gdoc"}}, {"convert": False}],
+                         ids=["exclude", "only", "skip", "files-from", "no-convert"])
+@pytest.mark.parametrize("readable", [False, True], ids=["a placeholder", "it can be read"])
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_the_link_page_of_a_file_that_is_left_out_stays(lib, choice, readable):
+    """It may be about another document by now. That's for a run that includes the file."""
+    form, page, drive = form_page(lib)
+    before = page.read_bytes()
+    stub(form, "form2aaaaaaa")
+    os.utime(form, (lib.time + 5000, lib.time + 5000))
+    drive.away.clear() if readable else drive.free()
+    for _ in range(2):
+        s = lib.run(selection=Selection(**choice))
+        assert s["counts"]["skipped"] == 1 and page.read_bytes() == before and lib.row("Form.gform")["link_rel"] == page.name
+    lib.run()
+    assert b"open?id=form2aaaaaaa" in page.read_bytes() if readable else not page.exists()
+
+
 @pytest.mark.parametrize("lib", ["browser"], indirect=True)
 def test_no_link_page_points_to_another_document_before_its_turn(lib):
     """The new document's shortcut can be read, but this run is only a sample."""

@@ -1288,7 +1288,7 @@ class _Run:
             if e.status not in LINK_FOR or not e.gid:
                 if e.link_rel and e.status not in (PENDING, FAILED, SKIPPED, NOT_ON_DISK):  # its fate changed; the page would mislead
                     self._remove_page(e)
-                elif e.link_rel and self._about_another(e):
+                elif e.link_rel and e.status != SKIPPED and self._about_another(e):  # left out by choice, it waits for its turn
                     self._remove_page(e, keep_edited=True)
                 continue
             first = not e.link_rel
