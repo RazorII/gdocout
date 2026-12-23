@@ -203,6 +203,8 @@ def scan(source: Path, flat: bool = False, formats: Optional[Dict[str, List[str]
         raise RunError(f"{source} isn't a folder.")
     _readable_dir(src, "source")
     inv = inventory.walk(src)
+    for e in inv.entries:
+        inventory.count_as_here(e)
     what_is_there = census(inv.entries)
     inventory.allocate(inv.entries, inv.dirs, flat, formats or {})
     _apply_selection(inv.entries, selection or Selection())
@@ -399,7 +401,7 @@ class _Run:
                 prev.status, prev.note = (CONVERTED if prev.is_google else COPIED), ""
             # Copied before, and only a placeholder or unreadable since: the copy stands, as long as it's there.
             keep = prev.status in DONE and not changed and self._there(prev.out_rel) and e.status in (PENDING, NOT_ON_DISK, UNREADABLE)
-            keep = keep or (prev.status in RECHECK and not self.o.recheck and not changed and e.status == PENDING)
+            keep = keep or (prev.status in RECHECK and not self.o.recheck and not changed and e.status in (PENDING, NOT_ON_DISK))
             merged[rel] = prev if keep else self._take_over(e, prev, changed)
             if keep:
                 self._look_after(prev)
@@ -407,8 +409,7 @@ class _Run:
             if rel not in new and prev.status != IGNORED:
                 prev.status, prev.note = SOURCE_GONE, "It was in the folder during an earlier run, but isn't any more."
                 merged[rel] = prev
-        if self.o.fetch_placeholders:
-            self._fetch_placeholders(merged)
+        self._fetch_placeholders(merged)
         self._note_older(merged.values())
         self.dirs = inv.dirs
         self._move_folders(merged.values())
@@ -965,7 +966,9 @@ class _Run:
             self.export_seconds += time.monotonic() - t0
 
     def _fetch_placeholders(self, merged: Dict[str, Entry]) -> None:
-        todo = [e for e in merged.values() if e.status == NOT_ON_DISK and not self.o.selection.why_left_out(e)]
+        """Google's shortcut files always: they're tiny, and without them no Google file can be downloaded."""
+        todo = [e for e in merged.values() if e.status == NOT_ON_DISK and (e.is_google or self.o.fetch_placeholders)
+                and not self.o.selection.why_left_out(e)]
         if not todo:
             return
         self.o.say(f"Asking Google Drive to download {len(todo)} files that are only placeholders on this computer "

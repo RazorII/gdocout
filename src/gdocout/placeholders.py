@@ -11,6 +11,9 @@ file then simply stays "not on this computer".
 This downloads; it doesn't pin. For a whole Drive, Drive's own "Available
 offline" (or "Mirror files") is faster and keeps the files; this is for the
 stragglers, or for when the user would rather not change Drive's settings.
+
+Google's shortcut files (.gdoc and so on) are placeholders in that mode too.
+They're about 200 bytes each, and run.py always asks for them.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from typing import Callable, Iterable, List, Optional, Tuple
 from .inventory import is_placeholder
 
 READ_ALL = "import sys\nwith open(sys.argv[1], 'rb') as f:\n    while f.read(1 << 20):\n        pass\n"
+
+GIVE_UP = 8  # failures in a row, after which Drive isn't asked any more
 
 
 def time_limit(size: int) -> float:
@@ -52,6 +57,14 @@ def fetch_one(path: Path, size: int) -> Tuple[bool, str]:
 def fetch_all(items: Iterable[Tuple[Path, int]], workers: int = 4,
               fetch: Optional[Callable[[Path, int], Tuple[bool, str]]] = None) -> List[Tuple[bool, str]]:
     fetch = fetch or fetch_one
-    items = list(items)
+    items, missed = list(items), []  # missed: the failures since the last one that came
+
+    def one(it: Tuple[Path, int]) -> Tuple[bool, str]:
+        if len(missed) >= GIVE_UP:
+            return False, "Google Drive didn't deliver the files before this one, so gdocout didn't ask for it. Is Drive running and signed in?"
+        ok, why = fetch(*it)
+        missed.clear() if ok else missed.append(why)
+        return ok, why
+
     with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-        return list(ex.map(lambda it: fetch(*it), items))
+        return list(ex.map(one, items))

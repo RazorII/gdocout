@@ -1179,6 +1179,39 @@ def test_a_placeholder_whose_date_did_not_move_is_still_done(lib):
     assert lib.run()["counts"] == {"copied": 1}
 
 
+def only_placeholders(lib):
+    """Every file is a placeholder until it's asked for, as in a Drive that streams. Returns the names asked for."""
+    asked = []
+    lib.mp.setattr(inventory, "is_placeholder", lambda st: not asked)
+    lib.mp.setattr(placeholders, "fetch_all", lambda todo: [(asked.append(p.name) or True, "") for p, _ in todo])
+    return asked
+
+
+@every_route
+def test_a_shortcut_file_that_is_only_a_placeholder_is_fetched_without_being_told(lib):
+    asked = only_placeholders(lib)
+    s = lib.run()
+    if lib.google:
+        assert asked == [lib.rel] and set(s["counts"]) == {"converted"}
+        lib.expect(old=1)
+    else:
+        assert not asked and s["counts"] == {"not_on_disk": 1}  # it can be big, so only --fetch-placeholders brings it
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_a_shortcut_file_left_out_by_choice_is_not_fetched(lib):
+    asked = only_placeholders(lib)
+    assert lib.run(selection=Selection(exclude=["Report*"]))["counts"] == {"skipped": 1} and not asked
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_a_refused_file_is_not_asked_for_again_because_its_shortcut_was_freed(lib):
+    refused(lib)
+    asked, hits = only_placeholders(lib), len(lib.fake.hits)
+    assert lib.run()["counts"] == {"not_found": 1} and not asked and len(lib.fake.hits) == hits
+    assert lib.run(recheck=True)["counts"] == {"converted": 1} and asked == [lib.rel]
+
+
 @every_route
 def test_a_deleted_copy_of_a_placeholder_is_not_called_done(lib):
     lib.run()

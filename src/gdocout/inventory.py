@@ -140,6 +140,13 @@ def classify(path: Path, rel: str, name: str) -> Entry:
     return e
 
 
+def count_as_here(e: Entry) -> None:
+    """For a look that fetches nothing: a shortcut file that's only a placeholder counts as what a copy makes of it."""
+    if e.status == NOT_ON_DISK and e.is_google:
+        kind = google.KINDS[e.kind]
+        e.status, e.note = (PENDING, "") if kind.default else (NO_FORMAT, kind.why_none)
+
+
 def google_base(e: Entry) -> str:
     """The name a Google file's copy is built from: "Report.docx.gdoc" -> "Report"."""
     kind = google.KINDS[e.kind]

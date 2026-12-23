@@ -5,7 +5,7 @@ import unicodedata
 import pytest
 from conftest import stub
 
-from gdocout import inventory
+from gdocout import inventory, run
 from gdocout.model import IGNORED, NO_FORMAT, NOT_ON_DISK, PENDING, UNREADABLE, Entry
 
 
@@ -68,6 +68,17 @@ def test_placeholders_are_never_opened(tmp_path, monkeypatch):
     assert e["Doc.gdoc"].status == NOT_ON_DISK and e["Doc.gdoc"].kind == "document"
     assert e["big.mov"].status == NOT_ON_DISK
     assert not opened
+
+
+def test_scan_counts_a_placeholder_shortcut_as_what_a_copy_makes_of_it(tmp_path, monkeypatch):
+    stub(tmp_path / "Doc.gdoc", "1abcdefghijk")
+    stub(tmp_path / "Survey.gform", "1abcdefghijl")
+    (tmp_path / "big.mov").write_bytes(b"x")
+    here = run.scan(tmp_path)
+    monkeypatch.setattr(inventory, "is_placeholder", lambda st: True)
+    away = run.scan(tmp_path)
+    assert (away["to_export"], away["by_status"]) == (1, {"pending": 1, "no_offline_format": 1, "not_on_disk": 1})
+    assert (here["to_export"], here["by_status"]) == (1, {"pending": 2, "no_offline_format": 1})
 
 
 def test_placeholder_flags():

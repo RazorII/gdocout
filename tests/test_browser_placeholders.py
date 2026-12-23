@@ -546,5 +546,20 @@ def test_a_read_that_never_returns_is_killed(tmp_path, monkeypatch):
     assert not ok and "didn't deliver it" in why and time.monotonic() - t < 10
 
 
+def test_a_drive_that_delivers_nothing_is_not_asked_a_thousand_times():
+    asked = []
+    out = placeholders.fetch_all([(n, 0) for n in range(1000)], fetch=lambda path, size: (asked.append(path) or False, "no"))
+    assert len(out) == 1000 and not any(ok for ok, _ in out)
+    assert placeholders.GIVE_UP <= len(asked) < placeholders.GIVE_UP + 4  # the other three may have started already
+    assert "Is Drive running" in out[-1][1]
+
+
+def test_single_misses_do_not_end_the_asking():
+    asked = []
+    out = placeholders.fetch_all([(n, 0) for n in range(100)], workers=1,
+                                 fetch=lambda path, size: (asked.append(path) or path % placeholders.GIVE_UP == 0, ""))
+    assert len(asked) == 100 and sum(ok for ok, _ in out) == 13
+
+
 def test_time_limits_grow_with_size():
     assert placeholders.time_limit(0) == 60 and placeholders.time_limit(10**12) == 3600
