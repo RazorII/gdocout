@@ -114,7 +114,7 @@ def test_with_apples_list_a_stranger_still_gets_pythons_words(tmp_path, stranger
     assert out.status == FAILED and "CERTIFICATE_VERIFY_FAILED" in out.note and "Install Certificates" not in out.note
 
 
-POINTS = "{} points to {}, which isn't there or holds no certificates. Correct or remove that setting, then run the same command again."
+POINTS = "{} points to {}, which isn't there, can't be read or holds no certificates. Correct or remove that setting, then run the same command again."
 EMPTY = "{} is set but empty. Correct or remove that setting, then run the same command again."
 
 
