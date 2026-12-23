@@ -609,6 +609,8 @@ class _Run:
                 continue
             try:
                 st = os.lstat(self.dst / rel)
+                if inventory.is_placeholder(st):  # the copy is in a cloud folder; reading it would download it
+                    continue
                 if stat.S_ISREG(st.st_mode) and st.st_size == size and _near(st.st_mtime, e.mtime):
                     facts["sha256"] = _sha256(self.dst / rel)
             except OSError:
