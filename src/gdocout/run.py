@@ -158,6 +158,9 @@ def check_paths(source: Path, dest: Path) -> Tuple[Path, Path]:
         raise RunError("The destination can't contain the folder being copied. Choose a separate, empty folder.")
     if os.path.exists(dst) and not os.path.isdir(dst):
         raise RunError(f"{dest} exists and isn't a folder.")
+    above = next((p for p in dst.parents if os.path.lexists(p)), None)
+    if above and not os.path.isdir(above):
+        raise RunError(f"{above} exists and isn't a folder.")
     state_db = dst / STATE_DIR / "state.db"
     try:
         os.lstat(state_db)

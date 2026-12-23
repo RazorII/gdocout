@@ -406,3 +406,12 @@ def test_trouble_while_saving_does_not_hide_a_ctrl_c(lib, monkeypatch, what):
     with pytest.raises(run.RunError) as e:
         lib.run()
     assert e.value.code == run.EXIT_INTERRUPTED and str(e.value) == FULL
+
+
+@pytest.mark.parametrize("inside", ["Copy", "a/b"])
+def test_a_destination_inside_a_file(lib, capsys, inside):
+    wall = lib.src.parent / "file.txt"
+    wall.write_bytes(b"mine")
+    lib.dest = wall / inside
+    assert said_by(lib, capsys) == (2, f"gdocout: {wall.resolve()} exists and isn't a folder.")
+    assert wall.read_bytes() == b"mine"
