@@ -127,3 +127,31 @@ def test_link_names_the_folder_it_watches(tmp_path, fake_google, monkeypatch, ca
     assert code == 1 and len(json.loads(out.out)["results"]) == 2 and len(asked) == 1
     said = f"Watching {dl} for the downloads. If your browser saves them elsewhere, stop and pass --downloads FOLDER.\n"
     assert out.err == ("" if named else said)
+
+
+@pytest.mark.parametrize("command, where", [
+    ("copy", (run.inventory, "walk")), ("copy", (run._Run, "_write_links")), ("copy", (report, "write")),
+    ("scan", (run.inventory, "walk")), ("link", (cli, "_one_link")), ("report", (report, "write")),
+], ids=["copy-looking", "copy-link-pages", "copy-report", "scan", "link", "report"])
+def test_ctrl_c_at_any_moment_is_one_line(tmp_path, monkeypatch, capsys, command, where):
+    src, dest = tmp_path / "Drive", tmp_path / "Copy"
+    src.mkdir()
+    (src / "a.txt").write_bytes(b"a")
+    args = {"copy": [src, "--dest", dest], "scan": [src], "report": [dest],
+            "link": ["https://docs.google.com/document/d/okdoc1aaaaaa/edit", "--dest", dest]}[command]
+    if command == "report":
+        assert cli.main(["copy", str(src), "--dest", str(dest)]) == 0
+        capsys.readouterr()
+
+    def ctrl_c(*a, **kw):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as mp:
+        mp.setattr(*where, ctrl_c)
+        assert cli.main([command, *map(str, args)]) == run.EXIT_INTERRUPTED
+    out = capsys.readouterr()
+    said = ("Stopped by hand. Everything finished so far is saved; run the same command again to continue." if command == "copy"
+            else "Stopped. Run the same command again to continue.")
+    assert out.out == "" and [x for x in out.err.splitlines() if "opped" in x] == [f"gdocout: {said}"] == out.err.splitlines()[-1:]
+    if command == "copy":
+        assert cli.main(["copy", str(src), "--dest", str(dest)]) == 0 and (dest / "a.txt").read_bytes() == b"a"

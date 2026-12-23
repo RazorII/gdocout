@@ -67,6 +67,7 @@ FOLDER_HERE = "A folder already has this name, so the file is beside it: {}."
 FOLDER_MOVED = "The name of a folder was already taken in the copy, so this file is in {}."
 LEFT_ALONE = "The file that was here was changed or isn't gdocout's, so it stays as it is. The new version is beside it: {}."
 OLDER = "It changed since the last copy, but only a placeholder is on this computer. The copy still holds the older version."
+STOPPED_BY_HAND = "Stopped by hand. Everything finished so far is saved; run the same command again to continue."
 NOT_ALLOWED = (errno.EACCES, errno.EPERM, errno.EROFS)
 EXPORTS_PER_MINUTE = 140  # measured 2026-10-24 end to end on 200 files, slow start included (8 at once peaks near 220)
 
@@ -317,7 +318,7 @@ class _Run:
                 self._browser_stage(entries)
         except KeyboardInterrupt:
             self.pacer.stop("interrupted")
-            self.stopped = "Stopped by hand. Everything finished so far is saved; run the same command again to continue."
+            self.stopped = STOPPED_BY_HAND
             code = EXIT_INTERRUPTED
         except DiskFull as e:
             self.stopped = str(e)
