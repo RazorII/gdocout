@@ -85,8 +85,14 @@ SUMMARY = {"finished": True, "stopped": "", "counts": {"copied": 3}, "extra_form
     ({"finished": False, "counts": {"failed": 1}, "extra_formats": {"pending": 1}},  # a PDF waits for its Word file
      "Finished, but 1 file failed. Run the same command again to retry it."),
     ({"finished": False, "counts": {"failed": 1, "pending": 5}}, "Not finished yet: run the same command again to continue."),
+    ({"finished": False, "counts": {"not_on_disk": 1, "pending": 5}, "not_delivered": 1},
+     "Not finished yet, and Google Drive didn't deliver 1 file. Check that Drive is running and signed in, then run the same command again to continue."),
+    ({"finished": False, "counts": {"failed": 1, "not_on_disk": 3, "pending": 5}, "not_delivered": 3},
+     "Not finished yet, and Google Drive didn't deliver 3 files. Check that Drive is running and signed in, then run the same command again to continue."),
     ({"finished": False, "stopped": "No room.", "counts": {"failed": 1}}, "Stopped. No room."),
-], ids=["done", "a file", "Drive is off", "Drive is off and files failed", "both", "a file and its PDF", "a sample", "stopped"])
+    ({"finished": False, "stopped": "No room.", "counts": {"not_on_disk": 1, "pending": 5}, "not_delivered": 1}, "Stopped. No room."),
+], ids=["done", "a file", "Drive is off", "Drive is off and files failed", "both", "a file and its PDF", "a sample",
+        "a sample and Drive is off", "a sample, Drive is off and a file failed", "stopped", "stopped and Drive is off"])
 def test_the_first_line_says_how_it_ended(capsys, change, first_line):
     cli.print_summary({**SUMMARY, **change})
     assert capsys.readouterr().out.split("\n")[1] == first_line

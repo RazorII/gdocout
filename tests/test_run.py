@@ -1314,6 +1314,21 @@ def test_a_drive_that_delivers_nothing_is_not_done(lib, capsys):
 
 
 @pytest.mark.parametrize("lib", ["converted"], indirect=True)
+def test_a_sample_says_that_drive_did_not_deliver(lib, capsys):
+    for i in range(3):
+        stub(lib.src / f"More {i}.gdoc", f"okdoc{i}bbbbbb")
+    Streamed(lib, broken=["More 0.gdoc", "More 1.gdoc"])
+    s = lib.run(limit=1)
+    says = ("Not finished yet, and Google Drive didn't deliver 2 files. Check that Drive is running and signed in, then run the same "
+            "command again to continue.")
+    assert s["counts"] == {"converted": 1, "not_on_disk": 2, "pending": 1} and lib.res.code == run.EXIT_FAILED
+    cli.print_summary(s)
+    assert capsys.readouterr().out.split("\n")[1] == says
+    assert cli.main(["report", str(lib.dest)]) == 0  # from what the run saved
+    assert f'"failed":"{says}"' in (lib.dest / "gdocout-report.html").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("lib", ["converted"], indirect=True)
 def test_stop_ends_the_asking_too(lib):
     for i in range(50):
         stub(lib.src / f"More {i}.gdoc", f"okdoc{i}bbbbbb")

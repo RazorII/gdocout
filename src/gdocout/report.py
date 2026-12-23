@@ -18,15 +18,19 @@ from .model import EXPLAIN, FAILED, LABELS, PENDING, Entry
 
 
 def failed_note(summary: Dict[str, object]) -> str:
-    """How a run ended in which everything had its turn, but something failed; "" for any other end."""
+    """How a run ended in which everything had its turn, but something failed, or in which Google Drive didn't deliver
+    what it was asked for; "" for any other end."""
     counts = summary.get("counts") or {}
     n = counts.get(FAILED, 0) + (summary.get("extra_formats") or {}).get(FAILED, 0)
     away = summary.get("not_delivered") or 0
-    if not (n or away) or summary.get("stopped") or counts.get(PENDING):
+    missing = f"Google Drive didn't deliver {away} file{'s' if away > 1 else ''}"
+    if not (n or away) or summary.get("stopped"):
         return ""
+    if counts.get(PENDING):  # a sample of the Google files
+        return (f"Not finished yet, and {missing}. Check that Drive is running and signed in, then run the same command "
+                "again to continue.") if away else ""
     what, them = ("1 file", "it") if n == 1 else (f"{n} files", "them")
     if away:
-        missing = f"Google Drive didn't deliver {away} file{'s' if away > 1 else ''}"
         return (f"Finished, but {what} failed, and {missing}" if n else f"Finished, but {missing}") + (
             ". Check that Drive is running and signed in, then run the same command again.")
     return f"Finished, but {what} failed. Run the same command again to retry {them}."

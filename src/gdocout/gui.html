@@ -283,8 +283,8 @@ async function status(){
     + (L.workers ? " · " + L.workers + " at once" : "") + (L.paused ? " · paused: Google asked to slow down, it continues by itself" : "");
   if (!s.running && (s.summary || s.error)){ clearInterval(poll); $("start").disabled = false; $("stop").classList.add("hidden");
     if (s.error){ $("runTitle").textContent = "Couldn't copy"; $("result").append(el("div",{class:"err"}, s.error)); return; }
-    const S = s.summary; $("runTitle").textContent = s.failed ? "Finished" : S.finished ? "Done" : "Stopped"; $("barFill").style.width = "100%";
-    const T = S.this_run || {}; $("runLine").textContent = (S.finished || s.failed ? "Finished" : "Stopped") + " in " + Math.round(T.seconds || 0) + " s · " + S.files + " files looked at"
+    const S = s.summary, failed = s.failed && !S.counts.pending; $("runTitle").textContent = failed ? "Finished" : S.finished ? "Done" : "Stopped"; $("barFill").style.width = "100%";
+    const T = S.this_run || {}; $("runLine").textContent = (S.finished || failed ? "Finished" : "Stopped") + " in " + Math.round(T.seconds || 0) + " s · " + S.files + " files looked at"
       + (T.downloads_per_minute ? " · " + T.downloads_per_minute + " downloads a minute" : "") + (T.pauses ? " · paused " + T.pauses + "× when Google asked" : "") + " · " + s.command;
     const r = $("result"); r.textContent = ""; if (S.stopped || s.failed) r.append(el("p",{class:"warn"}, S.stopped || s.failed));
     const chips = el("div",{class:"chips"}); for (const [k, n] of Object.entries(S.counts)) chips.append(el("span",{class:"chip"}, (S.labels[k]||k) + ": " + n)); r.append(chips);

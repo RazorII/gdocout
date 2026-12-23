@@ -237,4 +237,5 @@ def test_the_window_says_that_something_failed(failed, says):
 def test_the_page_shows_it():
     from importlib import resources
     page = resources.files("gdocout").joinpath("gui.html").read_text(encoding="utf-8")
-    assert 's.failed ? "Finished" : S.finished ? "Done" : "Stopped"' in page and "S.stopped || s.failed));" in page
+    assert "failed = s.failed && !S.counts.pending;" in page and '(S.finished || failed ? "Finished" : "Stopped")' in page
+    assert 'failed ? "Finished" : S.finished ? "Done" : "Stopped"' in page and "S.stopped || s.failed));" in page
