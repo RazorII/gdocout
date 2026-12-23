@@ -24,7 +24,8 @@ so a run killed right after it leaves nothing unknown; "beside", the files that
 were left alone; "page", the hashes of the link page; "undated", for a page 0.1.3
 left where it can't be read yet, the hash of its text without the date; "unsure",
 that the page may be about another document than the one that has the name now;
-and "ro", that gdocout made the copy read-only because its original was.
+"was", for a link, the record of the file that had its name before; and
+"ro", that gdocout made the copy read-only because its original was.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -397,6 +398,12 @@ class _Run:
         inv = inventory.walk(self.src)
         old = self.state.load()
         new = {e.rel: e for e in inv.entries}
+        gone = set(old) - set(new)
+        for rel, prev in list(old.items()):
+            if "was" in prev.facts and (rel in gone or new[rel].status != LINK):  # a link no longer: the file from before goes on
+                old.pop(rel)
+                if prev.facts["was"]:
+                    old[rel] = Entry(**prev.facts["was"])
         self.dirs = inv.dirs
         self._move_folders([*old.values(), *inv.entries])
         merged: Dict[str, Entry] = {}
@@ -407,6 +414,13 @@ class _Run:
                 self._move(prev)  # from here on it has the names of this run, and only a file under those counts as done
                 if prev.link_rel:
                     self._know_page(prev)
+            if e.status == LINK:
+                e.facts["was"] = {}
+                if prev is not None and _names(prev):
+                    e.facts["was"] = prev.facts.get("was") or asdict(prev)
+                    self._same_page(e, prev)
+                merged[rel] = e
+                continue
             if prev is not None and e.status in (NOT_ON_DISK, UNREADABLE) and (not e.is_google or e.kind == "unknown" and prev.out_rel):
                 e.kind = prev.kind  # it couldn't be looked into, so it still counts as what it was
             if prev is not None and prev.link_rel and not e.gid and (prev.kind != e.kind or _looks_changed(e, prev)):
@@ -432,7 +446,7 @@ class _Run:
             if keep:
                 self._look_after(prev)
         for rel, prev in old.items():
-            if rel not in new and prev.status not in (IGNORED, LINK):
+            if rel not in new and prev.status != IGNORED:
                 if prev.link_rel:
                     self._know_page(prev)
                 prev.status, prev.note = SOURCE_GONE, "It was in the folder during an earlier run, but isn't any more."
@@ -443,7 +457,7 @@ class _Run:
         self._allocate(merged.values())
         _apply_selection(merged.values(), self.o.selection)
         self.state.set("moved", self.moved)
-        self.state.forget(rel for rel in old if rel not in merged)  # or `gdocout report` would still list them
+        self.state.forget(rel for rel in gone if rel not in merged)  # or `gdocout report` would still list them
         self.state.save(merged.values())
         self.state.commit()
         s = inventory.summary(merged.values())
@@ -1443,7 +1457,8 @@ def _attention(entries: List[Entry], examples: int = 10, skip: tuple = (), dst: 
 
 def _names(e: Entry) -> List[str]:
     """Every name a file has in the copy."""
-    return [n for n in (e.out_rel, e.link_rel, *(x["o"] for x in e.extra.values())) if n]
+    was = _names(Entry(**e.facts["was"])) if e.facts.get("was") else []  # nobody else gets those meanwhile
+    return [n for n in (e.out_rel, e.link_rel, *(x["o"] for x in e.extra.values()), *was) if n]
 
 
 LINK_FOR = {NO_FORMAT, DOWNLOAD_OFF, NOT_SHARED}
@@ -1479,8 +1494,6 @@ def _link_page(e: Entry) -> str:
 
 def _write_manifest(state_dir: Path, entries: List[Entry], summary: Dict[str, object]) -> None:
     """Machine-readable copies of the report: one JSON line per file, and the summary."""
-    from dataclasses import asdict
-
     lines = []
     for e in sorted(entries, key=lambda e: e.rel):
         row = asdict(e)

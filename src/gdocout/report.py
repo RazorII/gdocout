@@ -36,7 +36,7 @@ def failed_note(summary: Dict[str, object]) -> str:
     return f"Finished, but {what} failed. Run the same command again to retry {them}."
 
 
-NOT_SHOWN = {"sha256", "last", "next", "beside", "page", "undated", "unsure", "ro"}  # all but the first are run.py's own
+NOT_SHOWN = {"sha256", "last", "next", "beside", "page", "undated", "unsure", "ro", "was"}  # all but the first are run.py's own
 
 
 def rows(entries: List[Entry]) -> List[Dict[str, object]]:

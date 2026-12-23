@@ -304,6 +304,64 @@ def test_a_shortcut_is_named_and_not_followed(library, tmp_path, fake_google, ca
     # nor does `gdocout report` list one that's gone
     assert cli.main(["report", str(dest), "--json"]) == run.EXIT_OK
     assert json.loads(capsys.readouterr().out)["files"] == s["files"] == 13
+    # not even one that was left out by its name
+    for _ in range(2):
+        os.symlink(tmp_path / "Team", library / "Books")
+        assert run.copy_library(options(library, dest, fake_google, selection=Selection(exclude=["Books"]))).summary["files"] == 14
+        (library / "Books").unlink()
+        assert run.copy_library(options(library, dest, fake_google)).summary["files"] == 13
+        assert cli.main(["report", str(dest), "--json"]) == run.EXIT_OK
+        assert json.loads(capsys.readouterr().out)["files"] == 13
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize("route", ["copied", "converted", "extra", "browser", "browser extra"])
+@pytest.mark.parametrize("between", ["nothing", "a run without it", "it was left out"])
+def test_an_original_that_is_a_link_for_a_while_is_known_when_it_is_back(tmp_path, fake_google, monkeypatch, route, between):
+    """A Drive that's switched from mirroring to streaming, and back."""
+    lib = Library(tmp_path, fake_google, monkeypatch, route)
+    lib.run()
+    original, aside = lib.src / lib.rel, tmp_path / "aside"
+    for _ in range(2):
+        before = lib.files()
+        original.rename(aside)
+        os.symlink(tmp_path / "Team", original)
+        for _ in range(2):
+            assert lib.run()["counts"] == {"link": 1} and lib.res.summary["finished"] and lib.files() == before
+            assert lib.row()["note"].startswith("a link to another file; not followed")
+        if between == "it was left out":
+            assert lib.run(selection=Selection(exclude=["Report*"]))["counts"] == {"skipped": 1}
+        original.unlink()
+        if between == "a run without it":
+            assert lib.run()["counts"] == {"source_gone": 1} and lib.files() == before
+        aside.rename(original)
+        s = lib.run()  # nothing new, so nothing is done
+        assert not {"copied", "converted", "converted (browser)"} & set(s["this_run"]) and lib.files() == before
+        lib.new_version()
+        lib.run()
+        lib.expect(old=lib.version)
+        assert LEFT_ALONE[:20] not in lib.row()["note"]
+    lib.edit()
+    original.rename(aside)
+    os.symlink(tmp_path / "Team", original)
+    lib.run()
+    original.unlink()
+    lib.new_version()
+    lib.run()
+    lib.expect(old=EDIT, new=lib.version)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_name_that_waits_behind_a_link_is_not_given_away(library, tmp_path, fake_google):
+    dest, plan = tmp_path / "Copy", library / "Work/Plan.gdoc"
+    run.copy_library(options(library, dest, fake_google))
+    before = (dest / "Work/Plan.docx").read_bytes()
+    plan.rename(tmp_path / "aside")
+    os.symlink(tmp_path / "Team", plan)
+    (library / "Work/Plan.docx").write_bytes(b"another one of that name")
+    assert run.copy_library(options(library, dest, fake_google)).summary["attention"].get("edited_copies") is None
+    assert (dest / "Work/Plan.docx").read_bytes() == before
+    assert (dest / "Work/Plan (2).docx").read_bytes() == b"another one of that name"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
