@@ -502,9 +502,15 @@ class _Run:
             return
         used = {inventory.norm(n) for n in (*self.dirs, *before.values(), *(e.rel for e in entries), *(n for e in entries for n in _names(e)))}
         taken = {inventory.norm(n) for n in (*self.dirs, *before.values())}
-        names = [n for e in entries for n in _names(e)]
-        found = {d: there for d, there in self._places_of_files(entries).items() if inventory.norm(there) not in taken
-                 and not any(n.startswith(d + "/") and self._there(n) for n in names)}
+        found = {d: there for d, there in self._places_of_files(entries).items() if inventory.norm(there) not in taken}
+        at_home: Set[str] = set()  # the folders that have a file under their own name
+        for name in (n for e in entries for n in _names(e)) if found else ():
+            d = name.rpartition("/")[0]
+            if d not in at_home and self._there(name):
+                while d and d not in at_home:
+                    at_home.add(d)
+                    d = d.rpartition("/")[0]
+        found = {d: there for d, there in found.items() if d not in at_home}
         for d in sorted(self.dirs):
             parent, _, leaf = d.rpartition("/")
             home = f"{self.moved.get(parent, parent)}/{leaf}" if parent else leaf

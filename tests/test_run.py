@@ -1176,6 +1176,21 @@ def test_a_folder_goes_back_to_the_place_where_its_files_are(lib, why):
         assert lib.row("P/a.txt")["note"] == FOLDER_MOVED.format("P (2)")
 
 
+def test_a_folder_that_holds_only_folders_goes_back_to_its_place(lib):
+    it = Away(lib)
+    for name in ("a.txt", "Plan.gdoc"):
+        (it.path / name).unlink()
+    for name in ("a.txt", "Plan.docx", "Plan.pdf"):
+        (lib.dest / "P (2)" / name).unlink()
+    it.run()
+    it.forget()
+    for _ in range(2):
+        assert it.run() == {"P": b"the file", "P (2)/Deep/b.txt": b"b"}
+        assert not {"copied", "converted"} & set(lib.res.summary["this_run"])
+    (it.path / "c.txt").write_bytes(b"c")  # what's new goes there too
+    assert it.run() == {"P": b"the file", "P (2)/Deep/b.txt": b"b", "P (2)/c.txt": b"c"}
+
+
 def test_nothing_counts_as_done_under_a_name_that_has_no_file(lib):
     """The place of a folder is another one's now, so what's in it has to be done again under its new name, at once."""
     it = Away(lib)
@@ -1186,17 +1201,18 @@ def test_nothing_counts_as_done_under_a_name_that_has_no_file(lib):
         assert it.run() == {"P": b"the file", **in_place("P (2)"), "P (2)/c.txt": b"c", **in_place("P (3)")}
 
 
-def test_a_folder_that_has_its_own_name_again_keeps_it(lib):
-    """Its earlier place comes back too, with a file whose original is gone."""
+@pytest.mark.parametrize("gone", [["a.txt"], ["a.txt", "Plan.gdoc"]], ids=["one file", "all but what's in its folder"])
+def test_a_folder_that_has_its_own_name_again_keeps_it(lib, gone):
+    """Its earlier place comes back too, with files whose originals are gone."""
     it = Away(lib)
     (lib.dest / "P (2)").rename(lib.dest / "elsewhere")
     it.now("file")
     it.run()
     (lib.dest / "P").unlink()
     it.now("folder")
-    (it.path / "a.txt").unlink()
-    want = in_place("P")
-    del want["P/a.txt"]
+    for name in gone:
+        (it.path / name).unlink()
+    want = {k: v for k, v in in_place("P").items() if k != "P/a.txt" and (len(gone) == 1 or "Plan" not in k)}
     assert {k: v for k, v in it.run().items() if not k.startswith("elsewhere/")} == want
     (lib.dest / "elsewhere").rename(lib.dest / "P (2)")
     for _ in range(2):
