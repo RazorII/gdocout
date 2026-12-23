@@ -435,6 +435,30 @@ def test_an_edited_copy_stays_and_the_new_version_goes_beside_it(lib):
     assert "edited_copies" not in s["attention"] and "stays as it is" not in lib.row()["note"]
 
 
+def test_an_edited_copy_gets_nothing_beside_it_when_only_the_originals_date_moved(lib):
+    lib.run()
+    lib.edit()
+    for hours in (1, 2):
+        os.utime(lib.src / lib.rel, (lib.time + 3600 * hours, lib.time + 3600 * hours))
+        s = lib.run()
+        lib.expect(old=EDIT)
+        assert s["counts"] == {"copied": 1} and s["attention"] == {} and lib.row()["note"] == ""
+    s = lib.run()  # the new date is in the record, so there's nothing to do
+    lib.expect(old=EDIT)
+    assert "copied" not in s["this_run"]
+    for version in (2, 3):  # and the hash too, so a real change is seen, and gets one file beside
+        lib.new_version()
+        s = lib.run()
+        lib.expect(old=EDIT, new=version)
+        assert s["attention"]["edited_copies"]["count"] == 1
+    lib.edit(lib.beside(), b"edited as well")  # the same again, for the file beside it
+    os.utime(lib.src / lib.rel, (lib.time + 3600, lib.time + 3600))
+    for _ in range(2):
+        lib.run()
+        lib.expect(old=EDIT, new=b"edited as well")
+        assert lib.row()["note"].endswith(LEFT_ALONE.format(lib.beside()))
+
+
 @every_route
 def test_an_edit_survives_a_run_that_was_killed(lib):
     lib.run()

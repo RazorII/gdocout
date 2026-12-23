@@ -620,6 +620,10 @@ class _Run:
         while True:
             now = _stamp(self.dst / rel)
             if now and now != seen:  # not ours, or written to while it was being read
+                if last and last["h"] == digest and not e.is_google and self._there(rel):
+                    # Only the original's date moved, so there's no new version, and what the user made of this one stays.
+                    # Google's downloads differ every time, so for them it can't be known.
+                    return _Placed(self.dst / rel, rel, digest, kept=True)
                 left.append(rel)
                 rel, now = self._free_name(e, rel, hashes)
             (note or self._note_next)(e, fmt, rel, digest)
@@ -766,9 +770,10 @@ class _Run:
                 pass
             _unlock(part)  # the original's lock came along, and a locked file can't be put in place
             placed = self._place(e, None, part, digest)
-            fetch.unhide(placed.path)
+            if not placed.kept:
+                fetch.unhide(placed.path)
             e.status, e.out_size, e.note = COPIED, st.st_size, ""
-            self._record(e, None, {"ro": True} if _read_only(placed.path) else {}, placed)
+            self._record(e, None, {"ro": True} if not placed.kept and _read_only(placed.path) else {}, placed)
         except _Mismatch:
             e.status, e.note = FAILED, "the copy's SHA-256 didn't match the original; it was not kept"
         except _Unreadable as err:
@@ -1304,6 +1309,7 @@ class _Placed:
     rel: str
     sha256: str
     left: List[str] = field(default_factory=list)  # what was there under the names it would have had, and stayed
+    kept: bool = False  # there was nothing new, so the user's own version is still there
 
 
 @dataclass
