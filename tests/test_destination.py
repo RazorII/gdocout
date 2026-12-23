@@ -9,7 +9,7 @@ import threading
 
 import pytest
 from conftest import stub
-from test_run import EDIT, LEFT_ALONE, Library, every_route, quick_goodbye
+from test_run import EDIT, LEFT_ALONE, WORD_AND_PDF, Away, Library, every_route, in_place, quick_goodbye
 
 from gdocout import cli, fetch, report, run
 
@@ -268,6 +268,18 @@ def test_a_folder_that_was_closed_for_a_while_is_not_an_empty_one(lib, changed, 
     s = lib.run()
     assert set(lib.files()) == names and set(lib.files().values()) == {2} and s["attention"] == {}
     assert sorted(p.name for p in lib.dest.rglob("Deep*")) == ["Deep"]
+
+
+@can_close
+def test_what_is_in_a_closed_folder_is_not_missing_when_its_place_was_forgotten(lib):
+    it = Away(lib)
+    it.forget()
+    os.chmod(lib.dest / "P (2)", 0)
+    s = lib.run(formats=WORD_AND_PDF)
+    assert lib.res.code == run.EXIT_OK and not {"copied", "converted"} & set(s["this_run"])
+    assert s["counts"] == {"copied": 3, "converted": 1, "source_gone": 1} and lib.row("P/a.txt")["out_rel"] == "P (2)/a.txt"
+    os.chmod(lib.dest / "P (2)", 0o755)
+    assert it.run() == {"P": b"the file", **in_place("P (2)")}
 
 
 @can_close

@@ -987,6 +987,95 @@ def test_a_new_folder_does_not_get_the_place_of_one_that_is_away(lib):
     assert got["P (2)/a.txt"] == 4 and got["P (2) (2)/a.txt"] == b"another a" and "P (3)" not in {k.split("/")[0] for k in got}
 
 
+class Away:
+    """A file whose original becomes a folder, and back, while nothing in either of them changes."""
+
+    def __init__(self, lib):
+        self.lib, self.path, self.aside = lib, lib.src / "P", lib.src.parent / "aside"
+        stub(self.path / "Plan.gdoc", "okdoc2aaaaaa")
+        (self.path / "Deep").mkdir()
+        (self.path / "a.txt").write_bytes(b"a")
+        (self.path / "Deep/b.txt").write_bytes(b"b")
+        self.aside.mkdir()
+        self.path.rename(self.aside / "folder")
+        (self.aside / "file").write_bytes(b"the file")
+        for to in ("file", "folder"):
+            self.now(to)
+            self.run()
+
+    def now(self, what):
+        if self.path.exists():
+            self.path.rename(self.aside / ("folder" if self.path.is_dir() else "file"))
+        (self.aside / what).rename(self.path)
+
+    def run(self, **kw):
+        """A run; what it says about each file has to be true."""
+        self.lib.run(formats=WORD_AND_PDF, **kw)
+        for line in (self.lib.dest / ".gdocout/files.jsonl").read_text(encoding="utf-8").splitlines():
+            r = json.loads(line)
+            for name, status in ((r["out_rel"], r["status"]), *((x["o"], x["st"]) for x in r["extra"].values())):
+                assert status not in ("copied", "converted") or (self.lib.dest / name).is_file(), name
+        return {k: v for k, v in self.lib.files().items() if k != self.lib.name}
+
+    def forget(self):
+        """0.1.5 doesn't remember the place of a folder that's a file at the moment."""
+        self.now("file")
+        self.run()
+        con = sqlite3.connect(str(self.lib.dest / ".gdocout/state.db"))
+        con.execute("UPDATE meta SET value = '{}' WHERE key = 'moved'")
+        con.commit()
+        con.close()
+        self.now("folder")
+
+
+def in_place(folder):
+    return {f"{folder}/a.txt": b"a", f"{folder}/Deep/b.txt": b"b", f"{folder}/Plan.docx": 1, f"{folder}/Plan.pdf": 1}
+
+
+@pytest.mark.parametrize("why", ["it was away", "0.1.5 forgot it"])
+def test_a_folder_goes_back_to_the_place_where_its_files_are(lib, why):
+    it = Away(lib)
+    if why == "0.1.5 forgot it":
+        it.forget()
+    else:
+        (lib.dest / "P (2)").rename(lib.dest / "elsewhere")
+        it.now("file")
+        it.run()
+        (lib.dest / "elsewhere").rename(lib.dest / "P (2)")
+        it.now("folder")
+    for _ in range(2):
+        assert it.run() == {"P": b"the file", **in_place("P (2)")}
+        assert not {"copied", "converted"} & set(lib.res.summary["this_run"])
+        assert lib.row("P/a.txt")["note"] == FOLDER_MOVED.format("P (2)")
+
+
+def test_nothing_counts_as_done_under_a_name_that_has_no_file(lib):
+    """The place of a folder is another one's now, so what's in it has to be done again under its new name, at once."""
+    it = Away(lib)
+    it.forget()
+    (lib.src / "P (2)").mkdir()
+    (lib.src / "P (2)/c.txt").write_bytes(b"c")
+    for _ in range(2):
+        assert it.run() == {"P": b"the file", **in_place("P (2)"), "P (2)/c.txt": b"c", **in_place("P (3)")}
+
+
+def test_a_folder_that_has_its_own_name_again_keeps_it(lib):
+    """Its earlier place comes back too, with a file whose original is gone."""
+    it = Away(lib)
+    (lib.dest / "P (2)").rename(lib.dest / "elsewhere")
+    it.now("file")
+    it.run()
+    (lib.dest / "P").unlink()
+    it.now("folder")
+    (it.path / "a.txt").unlink()
+    want = in_place("P")
+    del want["P/a.txt"]
+    assert {k: v for k, v in it.run().items() if not k.startswith("elsewhere/")} == want
+    (lib.dest / "elsewhere").rename(lib.dest / "P (2)")
+    for _ in range(2):
+        assert it.run() == {**want, **in_place("P (2)")}
+
+
 def test_folders_that_differ_only_in_case_get_different_places(tmp_path, fake_google):
     """Two folders on a disk that tells them apart, and a copy on one that doesn't, where a file has their name."""
     src, dst = tmp_path / "lib", tmp_path / "out"

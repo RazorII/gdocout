@@ -397,11 +397,14 @@ class _Run:
         inv = inventory.walk(self.src)
         old = self.state.load()
         new = {e.rel: e for e in inv.entries}
+        self.dirs = inv.dirs
+        self._move_folders([*old.values(), *inv.entries])
         merged: Dict[str, Entry] = {}
         for rel, e in new.items():
             prev = old.get(rel)
             if prev is not None:
                 self._take_back(prev)
+                self._move(prev)  # from here on it has the names of this run, and only a file under those counts as done
                 if prev.link_rel:
                     self._know_page(prev)
             if prev is not None and e.status in (NOT_ON_DISK, UNREADABLE) and (not e.is_google or e.kind == "unknown" and prev.out_rel):
@@ -421,6 +424,7 @@ class _Run:
                 changed = (prev.size, prev.mtime) != (e.size, e.mtime) or (e.status == PENDING and prev.gid != e.gid)
             if prev.status == SOURCE_GONE and prev.out_size is not None and not changed:  # it was away for a while
                 prev.status, prev.note = (CONVERTED if prev.is_google else COPIED), ""
+                self._see_extras(prev)
             # Copied before, and only a placeholder or unreadable since: the copy stands, as long as it's there.
             keep = prev.status in DONE and not changed and self._there(prev.out_rel) and e.status in (PENDING, NOT_ON_DISK, UNREADABLE)
             keep = keep or (prev.status in RECHECK and not self.o.recheck and not changed and e.status in (PENDING, NOT_ON_DISK))
@@ -432,13 +436,13 @@ class _Run:
                 if prev.link_rel:
                     self._know_page(prev)
                 prev.status, prev.note = SOURCE_GONE, "It was in the folder during an earlier run, but isn't any more."
+                self._see_extras(prev)
                 merged[rel] = prev
         self._fetch_placeholders(merged)
         self._note_older(merged.values())
-        self.dirs = inv.dirs
-        self._move_folders(merged.values())
         self._allocate(merged.values())
         _apply_selection(merged.values(), self.o.selection)
+        self.state.set("moved", self.moved)
         self.state.save(merged.values())
         self.state.commit()
         s = inventory.summary(merged.values())
@@ -463,7 +467,8 @@ class _Run:
             taken.append(f"{own.get(inventory.norm(parent), parent)}/{leaf}")
         inventory.allocate(entries, [*self.dirs, *self.moved.values()], self.o.flat, self.o.formats, taken_before=taken)
         for e in entries:
-            self._move(e)
+            if e.status != SOURCE_GONE:
+                self._move(e)
         self.names |= {inventory.norm(n) for n in (REPORT_NAME, STATE_DIR, *self.dirs, *self.moved.values())}
         self.names |= {inventory.norm(n) for e in entries for n in _names(e)}
         for e in entries:  # no name given out later in this run is that of an ordinary file that isn't here yet
@@ -474,16 +479,21 @@ class _Run:
     # -- a folder whose name a file has -------------------------------------
     def _move_folders(self, entries) -> None:
         """Where a file in the copy has the name a folder needs, the folder gets another one, and keeps it. That's also
-        while the original isn't a folder: it may be one again, and then its files are still there."""
+        while the original isn't a folder: it may be one again, and then its files are still there. If that place was gone
+        for a while, or an older version forgot it, the files that are back in it tell."""
         before, here = self.moved, set(self.dirs)
         self.moved = {d: there for d, there in before.items() if d not in here and self._folder_there(there)}
         if self.o.flat:
             return
         used = {inventory.norm(n) for n in (*self.dirs, *before.values(), *(e.rel for e in entries), *(n for e in entries for n in _names(e)))}
+        taken = {inventory.norm(n) for n in (*self.dirs, *before.values())}
+        names = [n for e in entries for n in _names(e)]
+        found = {d: there for d, there in self._places_of_files(entries).items() if inventory.norm(there) not in taken
+                 and not any(n.startswith(d + "/") and self._there(n) for n in names)}
         for d in sorted(self.dirs):
             parent, _, leaf = d.rpartition("/")
             home = f"{self.moved.get(parent, parent)}/{leaf}" if parent else leaf
-            there, n = before.get(d, home), 2
+            there, n = before.get(d) or found.get(d, home), 2
             if there.rpartition("/")[0] != home.rpartition("/")[0]:  # the folder around it has moved since
                 there = home
             path = self.dst / there  # one that can't be seen now is no reason to move the folder
@@ -494,7 +504,18 @@ class _Run:
             if there != d:
                 self.moved[d] = there
                 used.add(inventory.norm(there))
-        self.state.set("moved", self.moved)
+
+    def _places_of_files(self, entries) -> Dict[str, str]:
+        """Folder -> where the names of its files say it is, if it isn't under its own name and one of them is there."""
+        found: Dict[str, str] = {}
+        for e in entries:
+            for name in _names(e):
+                d, there = e.parent, name.rpartition("/")[0]
+                if d != there and self._there(name):
+                    while d != there:  # the folder around it may be the one that has another name
+                        found.setdefault(d, there)
+                        d, there = d.rpartition("/")[0], there.rpartition("/")[0]
+        return found
 
     def _folder_there(self, rel: str) -> bool:
         path = self.dst / rel
@@ -502,11 +523,11 @@ class _Run:
 
     def _move(self, e: Entry) -> None:
         """Bring the names of a file into the folder it has in the copy."""
-        if e.status == SOURCE_GONE:
+        if self.o.flat or not e.parent:
             return
 
         def moved(rel: str) -> str:
-            return f"{self.moved[e.parent]}/{rel.rsplit('/', 1)[-1]}" if rel and e.parent in self.moved else rel  # never when flat
+            return f"{self.moved.get(e.parent, e.parent)}/{rel.rsplit('/', 1)[-1]}" if rel else rel
 
         e.out_rel, e.link_rel = moved(e.out_rel), moved(e.link_rel)
         for x in e.extra.values():
@@ -629,6 +650,12 @@ class _Run:
                 e.extra[f] = self._again(x, mtime)
             elif not there:
                 del e.extra[f]
+
+    def _see_extras(self, e: Entry) -> None:
+        """While an original is away nothing is done again, so an extra format counts as done only as long as it's there."""
+        for x in e.extra.values():
+            if x.get("st") in (CONVERTED, SOURCE_GONE) and x.get("s") is not None:
+                x["st"] = CONVERTED if self._there(x["o"]) else SOURCE_GONE
 
     def _look_after(self, e: Entry) -> None:
         """A finished file that stays as it is: its extra formats, and whether what was left alone is still there."""
