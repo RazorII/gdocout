@@ -366,6 +366,14 @@ def test_a_second_title_of_symbols_after_a_late_one_takes_nothing(dl):
     assert dl.wait("★ ❤️", late=["☆☆"]) == ["_ _.docx"]
 
 
+@pytest.mark.parametrize("count, named", [
+    (1, "a.docx"), (2, "a.docx, b.docx"), (3, "a.docx, b.docx, c.docx"),
+    (4, "a.docx, b.docx, c.docx and 1 more"), (5, "a.docx, b.docx, c.docx and 2 more")])
+def test_the_note_names_three_files_and_counts_the_rest(tmp_path, count, named):
+    note = browser.unfit_note(tmp_path, [f"{c}.docx" for c in "abcde"[:count]])
+    assert note == f"Something arrived, but gdocout can't tell whether it's this document. It's still in {tmp_path}: {named}."
+
+
 def refused(tmp_path, titles):
     """A Drive with one unshared Doc per title; gives the source, and its IDs in order."""
     src = tmp_path / "Drive"

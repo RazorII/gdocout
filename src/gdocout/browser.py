@@ -435,5 +435,6 @@ UNFIT = "Something arrived, but gdocout can't tell whether it's this document."
 
 
 def unfit_note(folder: Path, names: List[str]) -> str:
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
     return (f"{UNFIT} It's still in {folder}: "
-            f"{', '.join(names[:3])}.")
+            f"{', '.join(names[:3])}{more}.")
