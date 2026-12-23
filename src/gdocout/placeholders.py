@@ -40,6 +40,8 @@ def fetch_one(path: Path, size: int) -> Tuple[bool, str]:
         return False, f"Google Drive didn't deliver it within {int(time_limit(size))} s. Is Drive running and signed in?"
     except subprocess.CalledProcessError as e:
         err = (e.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        if err and err[-1].startswith("TimeoutError:"):  # the system's answer when Drive isn't running, after a second
+            return False, "Google Drive didn't deliver it. Is Drive running and signed in?"
         return False, "reading it failed: " + (err[-1] if err else f"exit {e.returncode}")
     try:
         if is_placeholder(os.lstat(path)):
