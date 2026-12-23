@@ -14,7 +14,7 @@ from typing import Dict, List, Optional
 
 from . import __version__, browser, fetch, google, inventory, report, run, validate
 from .inventory import REPORT_NAME, STATE_DIR
-from .model import CONVERTED, FAILED, LABELS, LINK, RECHECK, Entry
+from .model import CONVERTED, FAILED, LABELS, LINK, RECHECK, Entry, count
 from .pacing import OK, THROTTLE, TRANSIENT
 from .selection import Selection, parse_types, read_list
 from .state import State
@@ -211,10 +211,11 @@ def _scan(args) -> int:
     if args.json:
         print(json.dumps(s, indent=2, ensure_ascii=False))
         return 0
-    print(f"{s['source']}: {s['files']} files in {s['folders']} folders ({s['layout']}; {s['selection']})")
-    print(f"  {s['to_copy']} ordinary files to copy ({run._size(s['to_copy_bytes'])})")
+    print(f"{s['source']}: {count(s['files'], 'file')} in {count(s['folders'], 'folder')} ({s['layout']}; {s['selection']})")
+    print(f"  {count(s['to_copy'], 'ordinary file')} to copy ({run._size(s['to_copy_bytes'])})")
     kinds = ", ".join(f"{n} {google.KINDS[k].label}" for k, n in sorted(s["google_by_kind"].items()))
-    print(f"  {s['to_export']} Google files to download" + (f" (+{s['extra_downloads']} extra formats)" if s["extra_downloads"] else "")
+    print(f"  {count(s['to_export'], 'Google file')} to download"
+          + (f" (+{count(s['extra_downloads'], 'extra format')})" if s["extra_downloads"] else "")
           + (f" (all Google files: {kinds})" if kinds else ""))
     if s["by_status"].get("skipped"):
         print(f"  {s['by_status']['skipped']} left out by the rules chosen")

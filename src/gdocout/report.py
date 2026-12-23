@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Dict, List
 
 from . import google
-from .model import EXPLAIN, FAILED, LABELS, PENDING, Entry
+from .model import EXPLAIN, FAILED, LABELS, PENDING, Entry, count
 
 
 def failed_note(summary: Dict[str, object]) -> str:
@@ -23,13 +23,13 @@ def failed_note(summary: Dict[str, object]) -> str:
     counts = summary.get("counts") or {}
     n = counts.get(FAILED, 0) + (summary.get("extra_formats") or {}).get(FAILED, 0)
     away = summary.get("not_delivered") or 0
-    missing = f"Google Drive didn't deliver {away} file{'s' if away > 1 else ''}"
+    missing = f"Google Drive didn't deliver {count(away, 'file')}"
     if not (n or away) or summary.get("stopped"):
         return ""
     if counts.get(PENDING):  # a sample of the Google files
         return (f"Not finished yet, and {missing}. Check that Drive is running and signed in, then run the same command "
                 "again to continue.") if away else ""
-    what, them = ("1 file", "it") if n == 1 else (f"{n} files", "them")
+    what, them = count(n, "file"), "it" if n == 1 else "them"
     if away:
         return (f"Finished, but {what} failed, and {missing}" if n else f"Finished, but {missing}") + (
             ". Check that Drive is running and signed in, then run the same command again.")

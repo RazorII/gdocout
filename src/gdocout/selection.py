@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, FrozenSet, Iterable, List, Optional, Set
 
-from .model import IGNORED, LINK, Entry
+from .model import IGNORED, LINK, Entry, count
 
 CATEGORIES: Dict[str, FrozenSet[str]] = {
     "documents": frozenset({".doc", ".docx", ".odt", ".rtf", ".pages", ".dotx", ".wpd", ".docm"}),
@@ -159,7 +159,7 @@ class Selection:
         if self.exclude:
             bits.append("leaving out " + ", ".join(self.exclude))
         if self.files is not None:
-            bits.append(f"only the {len(self.files)} listed paths")
+            bits.append(f"only the {count(len(self.files), 'listed path')}")
         return "; ".join(bits) or "everything"
 
 

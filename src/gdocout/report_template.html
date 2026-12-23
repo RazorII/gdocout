@@ -125,6 +125,7 @@ for (const r of ROWS){ r.sz = r.k === "file" ? r.s : r.os; r.t = typeOf(r); r.d 
 const $ = id => document.getElementById(id);
 function el(tag, attrs, ...kids){ const n = document.createElement(tag); if (attrs) for (const k in attrs){ if (k === "class") n.className = attrs[k]; else if (k === "style") n.style.cssText = attrs[k]; else n.setAttribute(k, attrs[k]); } for (const c of kids) if (c != null) n.append(c.nodeType ? c : String(c)); return n; }
 function size(n){ if (n == null) return ""; const u = ["B","KB","MB","GB","TB"]; let i = 0; while (n >= 1024 && i < 4){ n /= 1024; i++; } return (i ? n.toFixed(1) : n) + " " + u[i]; }
+function num(n, what){ return n + " " + what + (n === 1 ? "" : "s"); }
 function dot(st){ return el("span",{class:"dot",style:"background:var("+(COLOR[st]||"--grey")+")"}); }
 function hrefRel(p){ return p.split("/").map(encodeURIComponent).join("/"); }
 function fileUrl(abs){ let p = abs.replace(/\\/g,"/"); if (!p.startsWith("/")) p = "/" + p; return "file://" + p.split("/").map((s,i)=> (i===1 && /^[A-Za-z]:$/.test(s)) ? s : encodeURIComponent(s)).join("/"); }
@@ -138,10 +139,10 @@ else if (S.finished){ ban.textContent = "Finished. Every file has been dealt wit
 else { ban.textContent = "Not finished: some files are still waiting. Running the same gdocout command again continues."; }
 const tr = S.this_run || {};
 const bits = [];
-bits.push((S.files||ROWS.length) + " files");
+bits.push(num(S.files||ROWS.length, "file"));
 if (S.bytes_written) bits.push(size(S.bytes_written) + " written");
-if (tr.downloads_per_minute) bits.push("last run: " + tr.downloads_per_minute + " downloads a minute, up to " + tr.most_at_once + " at once");
-if (tr.pauses) bits.push(tr.pauses + " pause" + (tr.pauses>1?"s":"") + " when Google asked to slow down (" + tr.paused_seconds + " s)");
+if (tr.downloads_per_minute) bits.push("last run: " + num(tr.downloads_per_minute, "download") + " a minute, up to " + tr.most_at_once + " at once");
+if (tr.pauses) bits.push(num(tr.pauses, "pause") + " when Google asked to slow down (" + tr.paused_seconds + " s)");
 if (S.renamed) bits.push(S.renamed + " renamed to avoid a clash");
 $("stats").textContent = bits.join("  ·  ");
 
@@ -201,7 +202,7 @@ function sorter(){ const k = state.sort, d = state.dir_;
 let current = [];
 function render(){
   current = ROWS.filter(match).sort(sorter());
-  $("count").textContent = current.length === ROWS.length ? "Showing all " + ROWS.length + " files" : "Showing " + current.length + " of " + ROWS.length + " files";
+  $("count").textContent = current.length === ROWS.length ? "Showing " + (ROWS.length === 1 ? "" : "all ") + num(ROWS.length, "file") : "Showing " + current.length + " of " + num(ROWS.length, "file");
   const body = $("rows"); body.textContent = "";
   if (!current.length){ body.append(el("tr",null, el("td",{colspan:"6",class:"empty"},"No files match these filters."))); $("more").textContent = ""; return; }
   const frag = document.createDocumentFragment();
@@ -228,9 +229,9 @@ function rowEl(r){
   if (r.n) det.append(el("div",null,r.n));
   if (r.w) for (const w of r.w) det.append(el("div",{class:"w"},"⚠︎ " + w));
   const f = r.f || {}, fx = [];
-  if (f.words != null) fx.push(f.words + " words"); if (f.images) fx.push(f.images + " pictures");
-  if (f.sheets != null) fx.push(f.sheets + " sheet" + (f.sheets===1?"":"s") + (f.sheet_names ? ": " + f.sheet_names.join(", ") : ""));
-  if (f.slides != null) fx.push(f.slides + " slides"); if (f.pages) fx.push(f.pages + " pages"); if (f.placemarks != null) fx.push(f.placemarks + " places");
+  if (f.words != null) fx.push(num(f.words, "word")); if (f.images) fx.push(num(f.images, "picture"));
+  if (f.sheets != null) fx.push(num(f.sheets, "sheet") + (f.sheet_names ? ": " + f.sheet_names.join(", ") : ""));
+  if (f.slides != null) fx.push(num(f.slides, "slide")); if (f.pages) fx.push(num(f.pages, "page")); if (f.placemarks != null) fx.push(num(f.placemarks, "place"));
   if (r.h) fx.push("SHA-256 " + r.h.slice(0,12) + "…");
   if (fx.length) det.append(el("div",{class:"facts"}, fx.join(" · ")));
   if (r.u) det.append(el("div",null, el("a",{href:r.u, target:"_blank", rel:"noopener noreferrer"}, "open in Google")));
@@ -252,7 +253,7 @@ $("csv").onclick = () => {
   const a = el("a",{href:URL.createObjectURL(new Blob(["﻿" + lines.join("\n")],{type:"text/csv"})), download:"gdocout-files.csv"}); document.body.append(a); a.click(); a.remove(); };
 $("links").onclick = async () => { const text = current.filter(r => r.u).map(r => r.p + "\t" + r.u).join("\n");
   if (!text){ alert("None of the files shown is a Google file."); return; }
-  try { await navigator.clipboard.writeText(text); alert("Copied " + text.split("\n").length + " Google links, one per line with their names."); }
+  try { await navigator.clipboard.writeText(text); alert("Copied " + num(text.split("\n").length, "Google link") + ", one per line with the file's name."); }
   catch(e){ prompt("Copy these links:", text); } };
 
 // keep the view in the address bar

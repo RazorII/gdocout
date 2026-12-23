@@ -65,6 +65,11 @@ RETRY = {PENDING, FAILED}
 RECHECK = {DOWNLOAD_OFF, NOT_SHARED, NOT_FOUND}
 
 
+def count(n: int, what: str) -> str:
+    """ "1 file", "2 files"."""
+    return f"{n} {what}{'' if n == 1 else 's'}"
+
+
 @dataclass
 class Entry:
     rel: str  # path inside the source, "/"-separated

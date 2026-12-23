@@ -140,6 +140,7 @@ async function api(path, body){
   const r = await fetch("/" + TOKEN + path, opts); const j = await r.json().catch(() => ({error:"no answer"}));
   if (!r.ok) throw new Error(j.error || ("error " + r.status)); return j; }
 function el(tag, attrs, ...kids){ const n = document.createElement(tag); for (const k in (attrs||{})){ if (k==="class") n.className=attrs[k]; else if (k.startsWith("on")) n[k]=attrs[k]; else n.setAttribute(k,attrs[k]); } for (const c of kids) if (c!=null) n.append(c.nodeType?c:String(c)); return n; }
+function num(n, what){ return n + " " + what + (n === 1 ? "" : "s"); }
 function size(n){ const u=["B","KB","MB","GB","TB"]; let i=0; while(n>=1024&&i<4){n/=1024;i++;} return (i?n.toFixed(1):n)+" "+u[i]; }
 const SEP = navigator.platform.startsWith("Win") ? "\\" : "/";
 
@@ -168,7 +169,7 @@ function drawKinds(){
     t.append(el("tr",null, el("td",{style:"width:34px"},cb), el("td",null, el("label",{for:"k_"+k}, label), n!=null ? el("span",{class:"mut small"}," "+n) : null), el("td",null, sel, " ", other)));
   }
   const forms = census ? (census.google.form || 0) : 0, other = census ? Object.entries(census.google).filter(([k]) => !["document","spreadsheet","presentation","drawing","map","form"].includes(k)).reduce((a,[,v])=>a+v,0) : 0;
-  $("formsNote").textContent = (forms ? forms + " Google Forms" : "") + (forms && other ? " and " : "") + (other ? other + " other Google files" : "") + (forms || other ? ": Google offers no download for these, so the copy gets a link page in their place." : "");
+  $("formsNote").textContent = (forms ? num(forms, "Google Form") : "") + (forms && other ? " and " : "") + (other ? num(other, "other Google file") : "") + (forms || other ? ": Google offers no download for " + (forms + other === 1 ? "it" : "these") + ", so the copy gets a link page in " + (forms + other === 1 ? "its" : "their") + " place." : "");
 }
 document.querySelectorAll("[data-preset]").forEach(b => b.onclick = () => { const p = PRESETS[b.dataset.preset]; for (const k in p){ const s = $("f_"+k); if (s){ s.value = p[k]; $("o_"+k).classList.add("hidden"); } } changed(); });
 
@@ -215,13 +216,13 @@ async function scan(first){
     const f = form(); if (first){ f.google = {}; f.files_mode = "all"; f.include = ""; f.exclude = ""; }
     const s = await api("/api/scan", f);
     if (first){ census = s.census; drawKinds(); drawTypes(); if (!$("destName").value) $("destName").value = s.source.split(/[\\/]/).filter(Boolean).pop() + " (offline copy)"; }
-    box.textContent = s.files + " files in " + s.folders + " folders. " + s.estimate_note;
-    const facts = [["Files to copy", s.to_copy, size(s.to_copy_bytes)], ["Google files to download", s.to_export, s.extra_downloads ? "+" + s.extra_downloads + " extra formats" : ""],
+    box.textContent = num(s.files, "file") + " in " + num(s.folders, "folder") + ". " + s.estimate_note;
+    const facts = [[s.to_copy === 1 ? "File to copy" : "Files to copy", s.to_copy, size(s.to_copy_bytes)], [s.to_export === 1 ? "Google file to download" : "Google files to download", s.to_export, s.extra_downloads ? "+" + num(s.extra_downloads, "extra format") : ""],
       ["Left out by your choices", (s.by_status.skipped||0), ""], ["Set aside", Object.entries(s.attention).reduce((a,[,v]) => a + v.count, 0), "see below"]];
     const fx = $("scanFacts"); fx.textContent = ""; for (const [l, n, sub] of facts) fx.append(el("div",{class:"fact"}, el("b",null,String(n)), l, sub ? el("div",{class:"mut small"}, sub) : null));
     fx.classList.remove("hidden");
     const notes = $("scanNotes"); for (const [k, a] of Object.entries(s.attention)) notes.append(el("div",{class: k === "not_on_disk" ? "warn" : "mut"}, a.count + " " + (k === "link" && a.count > 1 ? "shortcuts, not followed" : a.label.toLowerCase()) + ": " + a.examples.slice(0,3).join(", ") + (a.count > 3 ? " …" : "")));
-    if (s.attention.not_on_disk) notes.append(el("div",{class:"warn"}, s.attention.not_on_disk.count + " files are only placeholders on this computer. Best: in Google Drive, right-click the folder › Offline access › Available offline, wait for the green ticks, then check again. Or leave “Ask Google Drive to download…” ticked below."));
+    if (s.attention.not_on_disk) notes.append(el("div",{class:"warn"}, num(s.attention.not_on_disk.count, "file") + (s.attention.not_on_disk.count === 1 ? " is only a placeholder" : " are only placeholders") + " on this computer. Best: in Google Drive, right-click the folder › Offline access › Available offline, wait for the green ticks, then check again. Or leave “Ask Google Drive to download…” ticked below."));
     changed();
   } catch(e){ box.textContent = ""; $("err").textContent = e.message; }
 }
@@ -284,8 +285,8 @@ async function status(){
   if (!s.running && (s.summary || s.error)){ clearInterval(poll); $("start").disabled = false; $("stop").classList.add("hidden");
     if (s.error){ $("runTitle").textContent = "Couldn't copy"; $("result").append(el("div",{class:"err"}, s.error)); return; }
     const S = s.summary, failed = s.failed && !S.counts.pending; $("runTitle").textContent = failed ? "Finished" : S.finished ? "Done" : "Stopped"; $("barFill").style.width = "100%";
-    const T = S.this_run || {}; $("runLine").textContent = (S.finished || failed ? "Finished" : "Stopped") + " in " + Math.round(T.seconds || 0) + " s · " + S.files + " files looked at"
-      + (T.downloads_per_minute ? " · " + T.downloads_per_minute + " downloads a minute" : "") + (T.pauses ? " · paused " + T.pauses + "× when Google asked" : "") + " · " + s.command;
+    const T = S.this_run || {}; $("runLine").textContent = (S.finished || failed ? "Finished" : "Stopped") + " in " + Math.round(T.seconds || 0) + " s · " + num(S.files, "file") + " looked at"
+      + (T.downloads_per_minute ? " · " + num(T.downloads_per_minute, "download") + " a minute" : "") + (T.pauses ? " · paused " + T.pauses + "× when Google asked" : "") + " · " + s.command;
     const r = $("result"); r.textContent = ""; if (S.stopped || s.failed) r.append(el("p",{class:"warn"}, S.stopped || s.failed));
     const chips = el("div",{class:"chips"}); for (const [k, n] of Object.entries(S.counts)) chips.append(el("span",{class:"chip"}, (S.labels[k]||k) + ": " + n)); r.append(chips);
     for (const [k, a] of Object.entries(S.attention)) r.append(el("div",{class:"small",style:"margin-top:6px"}, el("b",null, a.label + " (" + a.count + "): "), a.examples.slice(0,5).join(", ") + (a.count > 5 ? " …" : "")));

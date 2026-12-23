@@ -51,7 +51,7 @@ from .fetch import NO_ROOM
 from .inventory import REPORT_NAME, STATE_DIR
 from .model import (
     CONVERTED, COPIED, DONE, DOWNLOAD_OFF, EXPLAIN, FAILED, IGNORED, LABELS, LINK, NO_FORMAT, NOT_ON_DISK,
-    NOT_SHARED, PENDING, RECHECK, SKIPPED, SOURCE_GONE, UNREADABLE, Entry,
+    NOT_SHARED, PENDING, RECHECK, SKIPPED, SOURCE_GONE, UNREADABLE, Entry, count,
 )
 from .pacing import OK, THROTTLE, TRANSIENT, Pacer
 from .selection import Selection, census
@@ -236,7 +236,7 @@ def scan(source: Path, flat: bool = False, formats: Optional[Dict[str, List[str]
         renamed=sum(1 for e in inv.entries if e.renamed and e.status == PENDING),
         estimate_minutes=round(minutes, 1),
         estimate_note=(
-            f"About {max(1, round(minutes))} min for {n + extra} Google downloads at the pace measured "
+            f"About {max(1, round(minutes))} min for {count(n + extra, 'Google download')} at the pace measured "
             "on 2026-10-24 (about 140 a minute including the slow start); longer for big files, "
             "or if Google slows this connection down."
         ) if n + extra else "No Google files to download.",
@@ -436,8 +436,8 @@ class _Run:
         s = inventory.summary(merged.values())
         extra = sum(1 for e in merged.values() for x in e.extra.values() if x.get("st") in (PENDING, FAILED))
         self.o.say(
-            f"{s['files']} files: {s['to_copy']} to copy ({_size(s['to_copy_bytes'])}), "
-            f"{s['to_export']} Google files to download" + (f" (+{extra} extra formats)" if extra else "") + ", "
+            f"{count(s['files'], 'file')}: {s['to_copy']} to copy ({_size(s['to_copy_bytes'])}), "
+            f"{count(s['to_export'], 'Google file')} to download" + (f" (+{count(extra, 'extra format')})" if extra else "") + ", "
             f"{sum(v for k, v in s['by_status'].items() if k in DONE)} done in an earlier run, "
             f"{s['by_status'].get(SKIPPED, 0)} left out by choice, "
             f"{sum(v for k, v in s['by_status'].items() if k not in DONE and k not in (PENDING, SKIPPED))} set aside "
@@ -770,7 +770,7 @@ class _Run:
         if not todo:
             return
         total_bytes = sum(e.size for e in todo)
-        self.o.say(f"Copying {len(todo)} files ({_size(total_bytes)}) …")
+        self.o.say(f"Copying {count(len(todo), 'file')} ({_size(total_bytes)}) …")
         done_bytes, last, last_save = 0, time.monotonic(), time.monotonic()
         for i, e in enumerate(todo, 1):
             if self.cancel.is_set():
@@ -787,7 +787,7 @@ class _Run:
                 last_save = now
             self._progress(stage="copying", done=i, total=len(todo), bytes_done=done_bytes, bytes_total=total_bytes)
             if now - last > self.every:
-                self.o.say(f"copied {i}/{len(todo)} files, {_size(done_bytes)} of {_size(total_bytes)}")
+                self.o.say(f"copied {i}/{count(len(todo), 'file')}, {_size(done_bytes)} of {_size(total_bytes)}")
                 last = now
         self.state.save(todo)
         self.state.commit()
@@ -844,7 +844,7 @@ class _Run:
         if self.o.limit is not None:
             main = main[: self.o.limit]
         if main:
-            self.o.say(f"Downloading {len(main)} Google files, starting with {self.pacer.allowed} at once …")
+            self.o.say(f"Downloading {count(len(main), 'Google file')}, starting with {self.pacer.allowed} at once …")
             self._download([(e, None) for e in main], "downloading")
         # Extra formats: only where the main download worked; a refusal applies to every format.
         extras: List[Tuple[Entry, str]] = []
@@ -863,7 +863,7 @@ class _Run:
                 elif e.status in (NOT_ON_DISK, UNREADABLE, SOURCE_GONE):  # nothing to do for it now, so it isn't pending
                     x["st"], x["n"] = e.status, ""
         if extras and not self.pacer.stopped and not self.cancel.is_set():
-            self.o.say(f"Downloading {len(extras)} extra formats …")
+            self.o.say(f"Downloading {count(len(extras), 'extra format')} …")
             self._download(extras, "extra formats")
 
     def _refused_too(self, e: Entry) -> None:
@@ -1003,7 +1003,8 @@ class _Run:
                 and not self.o.selection.why_left_out(e)]
         if not todo:
             return
-        self.o.say(f"Asking Google Drive to download {len(todo)} files that are only placeholders on this computer "
+        self.o.say(f"Asking Google Drive to download {count(len(todo), 'file')} that "
+                   f"{'is only a placeholder' if len(todo) == 1 else 'are only placeholders'} on this computer "
                    f"({_size(sum(e.size for e in todo))}) …")
         self._progress(stage="fetching placeholders", done=0, total=len(todo))
         todo.sort(key=lambda e: not e.is_google)  # the tiny ones first, on their own, so that nothing holds them up
@@ -1041,8 +1042,9 @@ class _Run:
             return
         folder = browser.downloads_folder(self.o.browser or "default", self.o.downloads)
         who = "your web browser" if self.o.browser in (None, "", "default") else browser.BROWSERS.get(self.o.browser, (self.o.browser,))[0]
-        self.o.say(f"Trying {len(todo)} Google files that aren't shared by link through {who}, which should be signed in "
-                   f"to Google with an account that can open them. Downloads land in {folder} and are moved into the copy …")
+        aren_t, them = ("isn't", "it") if len(todo) == 1 else ("aren't", "them")
+        self.o.say(f"Trying {count(len(todo), 'Google file')} that {aren_t} shared by link through {who}, which should be signed in "
+                   f"to Google with an account that can open {them}. Downloads land in {folder} and are moved into the copy …")
         opener = self.o.opener or (lambda url, bg: browser.open_url(url, self.o.browser or "default", bg))
         self.gids = {e.gid for e in entries.values() if e.gid}
         self.late: Set[Tuple[str, str]] = set()  # (title, format) of downloads that may still arrive

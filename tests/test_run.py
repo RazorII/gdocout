@@ -309,6 +309,39 @@ def test_the_pages_know_every_status_that_needs_attention():
     colours = page.split("const COLOR = {", 1)[1].split("}", 1)[0]
     assert set(re.findall(r"(\w+):", colours)) == set(run.LABELS)
 
+def test_one_file_is_not_called_1_files(tmp_path, fake_google, monkeypatch, capsys):
+    src, said, away = tmp_path / "Drive", [], []
+    stub(src / "Work/Plan.gdoc", "private1aaaa")
+    (src / "a.txt").write_bytes(b"a")
+    monkeypatch.setattr(inventory, "is_placeholder", lambda st: st.st_ino in away)
+    monkeypatch.setattr(placeholders, "fetch_all", lambda todo, **_: [(away.clear() or True, "") for _ in todo])
+
+    def go(source, **kw):
+        o = options(source, tmp_path / f"Copy of {source.name}", fake_google, formats=WORD_AND_PDF, **kw)
+        return run.copy_library(run.replace(o, say=said.append)).summary
+
+    away.append((src / "Work/Plan.gdoc").stat().st_ino)
+    go(src, browser="default", downloads=tmp_path, opener=lambda url, bg: None, browser_timeout=0.01)
+    stub(tmp_path / "One/Doc.gdoc", "okdoc1aaaaaa")
+    s = go(tmp_path / "One", selection=Selection(files={"doc.gdoc"}))
+    assert s["selection"] == "only the 1 listed path"
+    said = "\n".join(said)
+    for text in ("Asking Google Drive to download 1 file that is only a placeholder on this computer (", "2 files: 1 to copy (1 B), 1 Google file to download (+1 extra format), ",
+                 "Copying 1 file (1 B)", "Downloading 1 Google file, starting", "Trying 1 Google file that isn't shared by link through your web browser, ",
+                 "an account that can open it. Downloads", "1 file: 0 to copy", "Downloading 1 extra format …"):
+        assert text in said, text
+    assert cli.main(["scan", str(src), "--pdf", "also"]) == 0
+    out = capsys.readouterr().out
+    assert ": 2 files in 1 folder (" in out and "\n  1 ordinary file to copy (1 B)\n  1 Google file to download (+1 extra format) (" in out
+    assert "for 2 Google downloads at" in out and "for 1 Google download at" in run.scan(src)["estimate_note"]
+
+
+def test_the_pages_count_one_file_too():
+    for name in ("gui.html", "report_template.html"):
+        page = resources.files("gdocout").joinpath(name).read_text(encoding="utf-8")
+        assert 'function num(n, what){ return n + " " + what + (n === 1 ? "" : "s"); }' in page
+        assert re.findall(r'\+ " (?:Google |ordinary |extra |other )*(?:file|folder|format|download|word|picture|slide|page|place|sheet|pause|link|Form)s\b', page) == [], name
+
 # -- what's already in the copy: edited files stay, missing ones come back -------------------------------------------
 
 LEFT_ALONE = ("The file that was here was changed or isn't gdocout's, so it stays as it is. "
