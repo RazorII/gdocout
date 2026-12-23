@@ -1508,6 +1508,87 @@ def test_a_new_version_that_only_differs_in_size_gets_the_note_too(lib):
     assert lib.run()["counts"] == {"not_on_disk": 1} and lib.row()["note"] == run.OLDER
 
 
+def noted(lib, **kw):
+    """Whether the note about an older version is there, while the original is only a placeholder."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(inventory, "is_placeholder", lambda st: st.st_ino == (lib.src / lib.rel).stat().st_ino)
+        mp.setattr(placeholders, "fetch_all", lambda todo, **_: [(False, "") for _ in todo])
+        assert set(lib.run(**kw)["counts"]) == {"not_on_disk"}
+        return run.OLDER in lib.row()["note"]
+
+
+@pytest.mark.parametrize("before", [0, 1], ids=["the first version", "a later one"])
+@every_route
+def test_the_older_version_gets_the_note_after_a_killed_run_too(lib, before):
+    for _ in range(before):
+        lib.run()
+        lib.new_version()
+    lib.killed()
+    if lib.route in ("copied", "converted"):  # what the copy holds is up to date; the others get done from what's known
+        assert not noted(lib)
+    lib.new_version()
+    for _ in range(2):
+        assert noted(lib)
+    lib.run()
+    lib.expect(old=2 + before)
+
+
+@every_route
+def test_a_file_of_the_users_own_is_not_called_the_older_version(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    if lib.extra:
+        (lib.dest / "Report.docx").unlink()
+    for _ in range(2):
+        assert not noted(lib)
+    lib.edit(data=(lib.dest / lib.name).read_bytes() + b"!")
+    assert not noted(lib)
+
+
+@every_route
+def test_a_file_of_the_users_own_is_not_called_the_older_version_after_a_killed_run(lib):
+    lib.killed()
+    lib.edit()
+    lib.new_version()
+    if lib.extra:
+        (lib.dest / "Report.docx").unlink()
+    assert not noted(lib) and lib.files() == {lib.name: EDIT}
+
+
+def test_the_older_version_beside_an_edited_file_gets_the_note_after_a_killed_run(lib):
+    lib.run()
+    lib.edit()
+    lib.new_version()
+    lib.killed()
+    assert not noted(lib)
+    lib.new_version()
+    assert noted(lib) and lib.files() == {"Report.txt": EDIT, "Report (2).txt": 2}
+
+
+@pytest.mark.parametrize("lib", ["extra", "browser extra"], indirect=True)
+def test_an_old_pdf_whose_word_copy_is_gone_gets_the_note(lib):
+    lib.run()
+    (lib.dest / "Report.docx").unlink()
+    assert not noted(lib)
+    lib.new_version()
+    for _ in range(2):
+        assert noted(lib) and lib.files() == {"Report.pdf": 1}
+
+
+@every_route
+def test_the_copy_is_not_read_on_every_run_for_the_note(lib):
+    lib.run()
+    lib.new_version()
+    read, sha256 = [], run._sha256
+    lib.mp.setattr(run, "_sha256", lambda p: read.append(p.name) or sha256(p))
+    assert noted(lib) and read == []  # its size and time are those of the last version
+    os.utime(lib.dest / lib.name, (1_750_000_000, 1_750_000_000))
+    if lib.extra:
+        (lib.dest / "Report.docx").unlink()
+    assert noted(lib) and read == [lib.name]  # only the time differs, so it may still be the last version
+
+
 @every_route
 def test_a_deleted_copy_of_a_placeholder_is_not_called_done(lib):
     lib.run()

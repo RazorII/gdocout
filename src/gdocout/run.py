@@ -1034,9 +1034,46 @@ class _Run:
     def _note_older(self, entries: Iterable[Entry]) -> None:
         """Say so where a new version is only a placeholder and the copy holds the one before it."""
         for e in entries:
-            last = e.facts.get("last") if e.status == NOT_ON_DISK else None
-            if last and self._there(e.out_rel) and (e.mtime and not _near(last["t"], e.mtime) or not e.is_google and last["s"] != e.size):
+            if e.status == NOT_ON_DISK and any(self._holds_older(e, rel, facts) for rel, facts in (
+                    (e.out_rel, e.facts), *((x["o"], x.get("f") or {}) for x in e.extra.values()))):
                 e.note = OLDER if e.note == inventory.ONLY_A_PLACEHOLDER else e.note + (" " if e.note.endswith((".", "?")) else ". ") + OLDER
+
+    def _holds_older(self, e: Entry, rel: str, facts: Dict[str, object]) -> bool:
+        """Whether gdocout's own file under a name, or beside it, is from another version of the original than the one now."""
+        held = [x for x in (self._last(r, facts, r == rel) for r in {rel, *(r for r, _ in facts.get("next") or [])}) if x]
+        return bool(held) and all(
+            e.mtime and not _near(x["t"], e.mtime) or not e.is_google and x["s"] != e.size for x in held)
+
+    def _last(self, rel: str, facts: Dict[str, object], main: bool) -> Optional[Dict[str, object]]:
+        """What gdocout last put under a name, if that's what is there; None for a file of the user's own.
+
+        Size and time settle it nearly always. Only where they don't, the file is read: when the time alone differs, or
+        after a run that ended before it could save what it had put there. Then "next" is all that's known.
+        """
+        last, path = facts.get("last") if main else None, self.dst / rel
+        maybe = [h for r, h in facts.get("next") or [] if r == rel]
+        if not (last or maybe) or not self._there(rel):
+            return None
+        try:
+            st = os.lstat(path)
+            same_size = bool(last) and last["s"] == st.st_size
+            if same_size and _near(st.st_mtime, last["t"]):
+                return last
+            if not stat.S_ISREG(st.st_mode) or not (maybe or same_size and last["h"]):
+                return None
+            if inventory.is_placeholder(st):  # the copy is in a cloud folder; reading it would download it
+                return last if same_size else None
+            digest = _sha256(path)
+        except OSError:  # it can't be seen or read at the moment, so what's known stands
+            return last
+        if last and digest == last["h"]:
+            return last
+        if digest not in maybe:
+            return None
+        found = {"h": digest, "s": st.st_size, "t": st.st_mtime}  # it has the time of its original
+        if main:  # now it's known, so the next run needn't read it again
+            facts["last"], facts["next"] = found, [x for x in facts["next"] if x != [rel, digest]]
+        return found
 
     def _browser_stage(self, entries: Dict[str, Entry]) -> None:
         refused = (NOT_SHARED, DOWNLOAD_OFF)
