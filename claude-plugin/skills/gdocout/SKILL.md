@@ -8,7 +8,7 @@ license: MIT
 
 gdocout downloads Google Docs, Sheets and Slides in Office formats through the same links Google's own Download menu uses. Files shared "anyone with the link" need **no sign-in at all**. Files that aren't shared that way can come through the **user's own web browser**, when it's signed in to Google with an account that can open them; gdocout never sees a password or a cookie. Whatever can't be fetched either way is reported, never guessed at. Every download is checked before it counts, because Google answers errors with a web page that can look like a success.
 
-This skill needs **gdocout 0.1.5 or newer**. gdocout has no dependencies beyond Python 3.9+.
+This skill needs **gdocout 0.1.6 or newer**. gdocout has no dependencies beyond Python 3.9+.
 
 ## 1. Find gdocout
 
@@ -18,7 +18,7 @@ uv and pipx put the command in `~/.local/bin`, which often isn't on the shell's 
 2. `~/.local/bin/gdocout --version` (on Windows, `%USERPROFILE%\.local\bin\gdocout.exe --version`)
 3. `"$(uv tool dir --bin)/gdocout" --version`, when uv is installed
 
-Use whichever works for everything below. This plugin doesn't install gdocout. If none of them works, or the version is older than 0.1.5, tell the user that this skill needs gdocout 0.1.5 or newer, point them to the install instructions at https://github.com/RazorII/gdocout#install, and stop.
+Use whichever works for everything below. This plugin doesn't install gdocout. If none of them works, or the version is older than 0.1.6, tell the user that this skill needs gdocout 0.1.6 or newer, point them to the install instructions at https://github.com/RazorII/gdocout#install, and stop.
 
 ## 2. One link, or a few
 
@@ -59,7 +59,7 @@ gdocout takes a download only if it can tell that it's the right file: by the ad
 gdocout scan SOURCE --json
 ```
 
-Offline and writes nothing. Tell the user, in a few lines: how many files and folders, how many ordinary files to copy and their total size, how many Google files to download and of which kinds, the time estimate (`estimate_note`), and anything in `attention` (files with no offline format such as Google Forms, placeholders that aren't on this computer, unreadable shortcuts). Placeholders (`not_on_disk`) are ordinary files Drive hasn't downloaded: the user should make it available offline first, or accept that those files will be missing.
+Offline and writes nothing. Tell the user, in a few lines: how many files and folders, how many ordinary files to copy and their total size, how many Google files to download and of which kinds, the time estimate (`estimate_note`), and anything in `attention` (files with no offline format such as Google Forms, placeholders that aren't on this computer, unreadable shortcut files, and `link`: shortcuts the user added in Google Drive, which aren't followed). If `link` has a `hint`, at least one of them is a folder: ask whether it should be copied too. That's its own run, with that folder as SOURCE and a new destination. Placeholders (`not_on_disk`) are ordinary files Drive hasn't downloaded: the user should make it available offline first, or accept that those files will be missing.
 
 ### 3c. Try a sample, then the whole thing
 
@@ -89,6 +89,7 @@ Summarise from the JSON. **Never list every file.** The report is the place for 
   - `not_shared`: not shared with "anyone with the link". The owner has to share it that way.
   - `not_found`: deleted, or a wrong shortcut.
   - `no_offline_format`: Google Forms and other types with no download. The copy holds a small link page in their place.
+  - `link`: a shortcut the user added in Google Drive ("Add shortcut to Drive"), to a file or a folder kept somewhere else. gdocout doesn't follow it, so what it points to is **not** in the copy. Say so. If it has a `hint`, at least one is a folder: offer to copy it with its own run, that folder as SOURCE and a new destination. To take one off the list, pass `--exclude` with its name.
   - `not_on_disk`, `unreadable`, `failed` (retried next run), `pending` (not done yet, the next run continues).
   - `edited_copies`: files in the copy that the user changed or put there themselves. They were left alone, and the new version was saved beside each.
 - `renamed` and `with_warnings` counts, if not zero.

@@ -20,6 +20,7 @@ On a computer with Google Drive for desktop, a Google Doc isn't really on the di
   - **Download turned off**: anyone with the link can view it, but its owner turned off downloading.
   - **Not shared by link**: the file is private or shared only with certain people.
   - **No offline format**: Google Forms and a few other types have no download at all.
+- **Shortcuts you added in Google Drive** ("Add shortcut to Drive", often for a folder somebody shared with you) are listed, not followed, when Drive streams your files. To copy a linked folder, run gdocout again with that folder as the source and a new destination.
 - **The folder structure is kept** (or `--flat` puts everything in one folder, numbering any names that clash).
 - **Nothing is overwritten.** A converted `Report.docx.gdoc` next to a real `Report.docx` becomes `Report (from Google Docs).docx`. If you edited a file in the copy and the original changed too, your version stays and the new one is saved beside it.
 
@@ -28,10 +29,10 @@ Then it writes **`gdocout-report.html`** into the copy: one self-contained page 
 ## Install
 
 ```
-uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.5/gdocout-0.1.5-py3-none-any.whl
+uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.6/gdocout-0.1.6-py3-none-any.whl
 ```
 
-(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.5 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.5), which can't change once it's published; the release page gives its SHA-256. To check that a wheel you downloaded is the one GitHub Actions built from the release's tag, run `gh attestation verify <wheel> --repo RazorII/gdocout`. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
+(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.6 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.6), which can't change once it's published; the release page gives its SHA-256. To check that a wheel you downloaded is the one GitHub Actions built from the release's tag, run `gh attestation verify <wheel> --repo RazorII/gdocout`. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
 
 There's also a [Claude plugin](claude-plugin/README.md) that runs all of this for you. Install gdocout first: the plugin doesn't install it, and if it's missing, Claude points you back here.
 
@@ -131,6 +132,7 @@ Older files shared by link before Google's 2021 security update carry a *resourc
 
 Nothing here has a date yet.
 
+- Copying what your Google Drive shortcuts point to, instead of only listing them.
 - A tested answer for Claude Cowork. Nobody has tried gdocout in it yet.
 
 Smaller things you can run into today are in SUPPORT.md's [Known and planned](SUPPORT.md#known-and-planned).
