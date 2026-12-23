@@ -4,7 +4,7 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
 
 ## Requirements
 
-- gdocout 0.1.4 or newer, installed as [its README says](https://github.com/RazorII/gdocout#install). The plugin doesn't install it. It needs Python 3.9 or newer and nothing else.
+- gdocout 0.1.5 or newer, installed as [its README says](https://github.com/RazorII/gdocout#install). The plugin doesn't install it. It needs Python 3.9 or newer and nothing else.
 - A place where Claude can run commands: Claude Code on macOS, Windows or Linux.
 - Internet access to Google.
 - For files that aren't shared "anyone with the link": your web browser signed in to Google with an account that can open them (recommended: the account Google Drive uses).

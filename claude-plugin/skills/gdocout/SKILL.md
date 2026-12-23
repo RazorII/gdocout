@@ -8,7 +8,7 @@ license: MIT
 
 gdocout downloads Google Docs, Sheets and Slides in Office formats through the same links Google's own Download menu uses. Files shared "anyone with the link" need **no sign-in at all**. Files that aren't shared that way can come through the **user's own web browser**, when it's signed in to Google with an account that can open them; gdocout never sees a password or a cookie. Whatever can't be fetched either way is reported, never guessed at. Every download is checked before it counts, because Google answers errors with a web page that can look like a success.
 
-This skill needs **gdocout 0.1.4 or newer**. gdocout has no dependencies beyond Python 3.9+.
+This skill needs **gdocout 0.1.5 or newer**. gdocout has no dependencies beyond Python 3.9+.
 
 ## 1. Find gdocout
 
@@ -18,7 +18,7 @@ uv and pipx put the command in `~/.local/bin`, which often isn't on the shell's 
 2. `~/.local/bin/gdocout --version` (on Windows, `%USERPROFILE%\.local\bin\gdocout.exe --version`)
 3. `"$(uv tool dir --bin)/gdocout" --version`, when uv is installed
 
-Use whichever works for everything below. This plugin doesn't install gdocout. If none of them works, or the version is older than 0.1.4, tell the user that this skill needs gdocout 0.1.4 or newer, point them to the install instructions at https://github.com/RazorII/gdocout#install, and stop.
+Use whichever works for everything below. This plugin doesn't install gdocout. If none of them works, or the version is older than 0.1.5, tell the user that this skill needs gdocout 0.1.5 or newer, point them to the install instructions at https://github.com/RazorII/gdocout#install, and stop.
 
 ## 2. One link, or a few
 
