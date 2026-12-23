@@ -239,3 +239,4 @@ def test_the_page_shows_it():
     page = resources.files("gdocout").joinpath("gui.html").read_text(encoding="utf-8")
     assert "failed = s.failed && !S.counts.pending;" in page and '(S.finished || failed ? "Finished" : "Stopped")' in page
     assert 'failed ? "Finished" : S.finished ? "Done" : "Stopped"' in page and "S.stopped || s.failed));" in page
+    assert 's.attention.link.hint) notes.append(el("div",{class:"mut"}, s.attention.link.hint));' in page

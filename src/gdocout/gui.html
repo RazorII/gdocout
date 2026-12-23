@@ -222,6 +222,7 @@ async function scan(first){
     const fx = $("scanFacts"); fx.textContent = ""; for (const [l, n, sub] of facts) fx.append(el("div",{class:"fact"}, el("b",null,String(n)), l, sub ? el("div",{class:"mut small"}, sub) : null));
     fx.classList.remove("hidden");
     const notes = $("scanNotes"); for (const [k, a] of Object.entries(s.attention)) notes.append(el("div",{class: k === "not_on_disk" ? "warn" : "mut"}, a.count + " " + (k === "link" && a.count > 1 ? "shortcuts, not followed" : a.label.toLowerCase()) + ": " + a.examples.slice(0,3).join(", ") + (a.count > 3 ? " …" : "")));
+    if (s.attention.link && s.attention.link.hint) notes.append(el("div",{class:"mut"}, s.attention.link.hint));
     if (s.attention.not_on_disk) notes.append(el("div",{class:"warn"}, num(s.attention.not_on_disk.count, "file") + (s.attention.not_on_disk.count === 1 ? " is only a placeholder" : " are only placeholders") + " on this computer. Best: in Google Drive, right-click the folder › Offline access › Available offline, wait for the green ticks, then check again. Or leave “Ask Google Drive to download…” ticked below."));
     changed();
   } catch(e){ box.textContent = ""; $("err").textContent = e.message; }

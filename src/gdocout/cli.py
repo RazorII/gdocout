@@ -223,6 +223,8 @@ def _scan(args) -> int:
     for st, a in s["attention"].items():
         label = "shortcuts, not followed" if st == LINK and a["count"] > 1 else a["label"].lower()
         print(f"  {a['count']} {label}: " + ", ".join(a["examples"][:3]) + (" …" if a["count"] > 3 else ""))
+        if a.get("hint"):
+            print(f"  {a['hint']}")
     if s["renamed"]:
         print(f"  {s['renamed']} would be renamed to avoid a clash")
     return 0
@@ -255,6 +257,8 @@ def print_summary(s: Dict[str, object]) -> None:
             print(f"  {p}")
         if a["count"] > len(a["examples"]):
             print(f"  … and {a['count'] - len(a['examples'])} more in the report")
+        if a.get("hint"):
+            print(a["hint"])
     print(f"\nReport: {s['report']}")
 
 

@@ -6,7 +6,7 @@ import pytest
 from conftest import stub
 
 from gdocout import cli, inventory, run
-from gdocout.model import IGNORED, LINK, NO_FORMAT, NOT_ON_DISK, PENDING, UNREADABLE, Entry
+from gdocout.model import IGNORED, LINK, LINKED_FOLDER, NO_FORMAT, NOT_ON_DISK, PENDING, UNREADABLE, Entry
 
 
 def by_rel(inv):
@@ -57,7 +57,7 @@ def test_links_are_not_followed(tmp_path):
     inv = inventory.walk(tmp_path)
     e = by_rel(inv)
     assert (e["link.txt"].status, e["link.txt"].note) == (LINK, "a link to another file; not followed")
-    assert (e["loop"].status, e["loop"].note) == (LINK, "a link to another folder; not followed")
+    assert (e["loop"].status, e["loop"].note) == (LINK, "a link to another folder; not followed. " + LINKED_FOLDER)
     assert (e["Broken.gdoc"].status, e["Broken.gdoc"].kind) == (LINK, "file")
     assert len(e) == 4 and inv.dirs == []
 
@@ -69,14 +69,20 @@ def test_scan_names_the_links(tmp_path, capsys):
     stub(tmp_path / "Drive/Doc.gdoc", "1abcdefghijl")
     os.symlink(tmp_path / "elsewhere/Books", tmp_path / "Drive/Books")
     assert cli.main(["scan", str(tmp_path / "Drive")]) == 0
-    assert "\n  1 shortcut, not followed: Books\n" in capsys.readouterr().out
+    assert f"\n  1 shortcut, not followed: Books\n  {LINKED_FOLDER}\n" in capsys.readouterr().out
     os.symlink(tmp_path / "elsewhere/Books/Novel.gdoc", tmp_path / "Drive/Novel.gdoc")
     s = run.scan(tmp_path / "Drive")
     assert s["files"] == 3 and s["to_export"] == 1 and s["by_status"] == {"link": 2, "pending": 1}
-    assert s["attention"] == {"link": {"label": "Shortcut, not followed", "count": 2, "examples": ["Books", "Novel.gdoc"]}}
+    assert s["attention"] == {"link": {"label": "Shortcut, not followed", "count": 2, "examples": ["Books", "Novel.gdoc"],
+                                       "hint": LINKED_FOLDER}}
     assert s["google_by_kind"] == s["census"]["google"] == {"document": 1} and s["census"]["categories"] == s["census"]["extensions"] == {}
     assert cli.main(["scan", str(tmp_path / "Drive")]) == 0
-    assert "\n  2 shortcuts, not followed: Books, Novel.gdoc\n" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "\n  2 shortcuts, not followed: Books, Novel.gdoc\n" in out and out.count(LINKED_FOLDER) == 1
+    (tmp_path / "Drive/Books").unlink()
+    os.symlink(tmp_path / "nowhere", tmp_path / "Drive/Broken")  # nobody knows what it pointed to
+    assert cli.main(["scan", str(tmp_path / "Drive")]) == 0
+    assert "copy a linked folder" not in capsys.readouterr().out
 
 
 def test_placeholders_are_never_opened(tmp_path, monkeypatch):

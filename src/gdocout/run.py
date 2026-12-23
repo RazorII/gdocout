@@ -53,8 +53,8 @@ from . import __version__, browser, fetch, google, inventory, placeholders, repo
 from .fetch import NO_ROOM
 from .inventory import REPORT_NAME, STATE_DIR
 from .model import (
-    CONVERTED, COPIED, DONE, DOWNLOAD_OFF, EXPLAIN, FAILED, IGNORED, LABELS, LINK, NO_FORMAT, NOT_ON_DISK,
-    NOT_SHARED, PENDING, RECHECK, SKIPPED, SOURCE_GONE, UNREADABLE, Entry, count,
+    CONVERTED, COPIED, DONE, DOWNLOAD_OFF, EXPLAIN, FAILED, IGNORED, LABELS, LINK, LINKED_FOLDER, NO_FORMAT,
+    NOT_ON_DISK, NOT_SHARED, PENDING, RECHECK, SKIPPED, SOURCE_GONE, UNREADABLE, Entry, count,
 )
 from .pacing import OK, THROTTLE, TRANSIENT, Pacer
 from .selection import Selection, census
@@ -1445,6 +1445,8 @@ def _attention(entries: List[Entry], examples: int = 10, skip: tuple = (), dst: 
                 "count": len(hits),
                 "examples": [e.rel for e in hits[:examples]],
             }
+            if any(e.note.endswith(LINKED_FOLDER) for e in hits):
+                out[status]["hint"] = LINKED_FOLDER
     failed_extra = sorted(f"{e.rel} (.{f})" for e in entries for f, x in e.extra.items() if x.get("st") == FAILED)
     left = sorted(r for e in entries for facts in (e.facts, *(x.get("f") or {} for x in e.extra.values()))
                   for r in facts.get("beside") or [] if not (dst and os.path.isdir(dst / r)))

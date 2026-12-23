@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Set, Tuple
 
 from . import google
-from .model import CONVERTED, IGNORED, LINK, NO_FORMAT, NOT_ON_DISK, PENDING, UNREADABLE, Entry
+from .model import CONVERTED, IGNORED, LINK, LINKED_FOLDER, NO_FORMAT, NOT_ON_DISK, PENDING, UNREADABLE, Entry
 
 SF_DATALESS = 0x40000000  # macOS: contents live in the cloud only
 WIN_PLACEHOLDER = 0x400000 | 0x40000 | 0x1000  # RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
@@ -77,7 +77,7 @@ def walk(source: Path) -> Inventory:
             if d.lower() in JUNK_DIRS:
                 continue
             if (rootp / d).is_symlink():
-                inv.entries.append(Entry(rel, "file", "", status=LINK, note="a link to another folder; not followed"))
+                inv.entries.append(Entry(rel, "file", "", status=LINK, note="a link to another folder; not followed. " + LINKED_FOLDER))
                 continue
             keep.append(d)
             inv.dirs.append(rel)
