@@ -92,7 +92,7 @@ if args[0] == "api":
         answer = answer if isinstance(answer, str) else {"workflow_runs": answer}
     elif what.startswith("commits/"):
         answer = on(hub["checks"], sha)
-        answer = answer if isinstance(answer, str) else {"check_runs": answer}
+        answer = answer if isinstance(answer, str) else {"total_count": hub.get("total", len(answer)), "check_runs": answer}
     elif what.startswith("check-runs/"):
         answer = hub["said"][what.split("/")[1]]
     elif what.startswith("releases?"):
@@ -136,7 +136,8 @@ def ran(name="ci-ok", status="completed", conclusion="success", head="HEAD", id=
     return {"id": id, "name": name, "status": status, "conclusion": conclusion, "head_sha": head, "app": {"slug": app}}
 
 
-GREEN = dict(immutable={"enabled": True}, runs=[ran("test")], checks=[ran()],
+WHEEL_JOB = ran("wheel", id=2)
+GREEN = dict(immutable={"enabled": True}, runs=[ran("test")], checks=[WHEEL_JOB, ran()],
              said={"1": [{"title": "", "message": "x"}, {"title": "wheel", "message": f"{SHA}  {WHEEL}"}]},
              releases=[], publishes=True)
 
@@ -173,7 +174,11 @@ class Release:
         for key, value in (("user.name", "RazorII"), ("user.email", NOREPLY), ("commit.gpgsign", "false"),
                            ("tag.gpgsign", "false"), ("gc.auto", "0"), ("maintenance.auto", "false")):
             self.git("config", key, value)
-        shutil.copy(ROOT / "scripts" / "release.sh", self.repo.parent / "release.sh")    # it finds the repo from where it's started
+        (self.repo / "scripts").mkdir()
+        for script in ("release.sh", "release_plugin.sh"):
+            shutil.copy(ROOT / "scripts" / script, self.repo / "scripts" / script)
+        (self.repo / "tests").mkdir()                 # release.sh looks there for the strict mode's name
+        (self.repo / "tests" / "test_docs.py").write_text("GDOCOUT_RELEASE_STRICT\n", encoding="utf-8")
         self.version("9.9.8")
         self.commit("the last release")
         self.git("clone", "-q", "--bare", ".", "../github.git")
@@ -206,7 +211,7 @@ class Release:
 
     def run(self, *args: str, **env: str) -> "subprocess.CompletedProcess[str]":
         self.log.write_text("", encoding="utf-8")
-        return subprocess.run(["bash", "../release.sh", *args], cwd=str(self.repo), env={**self.env, **env},
+        return subprocess.run(["bash", "scripts/release.sh", *args], cwd=str(self.repo), env={**self.env, **env},
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
 
     def release(self, **env: str) -> "subprocess.CompletedProcess[str]":
@@ -267,22 +272,48 @@ def pushed(after: tuple, tmp_path: Path) -> Release:
     return r
 
 
+def test_release_plugin_sh_has_gdocouts_settings_and_gates():
+    """scripts/release.sh is the same file in every plugin; tests/test_release_master.py tests it."""
+    text = (ROOT / "scripts/release_plugin.sh").read_text(encoding="utf-8")
+    lines = [ln.split("  #")[0].rstrip() for ln in text.splitlines()]
+    assert [ln for ln in lines if ln[:1].islower() and "=" in ln and "()" not in ln] == [
+        'plugin=gdocout',
+        'repo_tests=(tests/test_release.py tests/test_release_master.py tests/test_plugin_folder.py tests/test_build_wheel.py tests/test_docs.py tests/test_workflows.py)',
+        'strict_env=(GDOCOUT_RELEASE_STRICT=1)',
+        'allowed_skip=""',
+        'bench_history=no',
+        'github_ci=yes',
+        'github_wheel=yes',
+        'notes_file=yes',
+    ]
+    gates = text[text.index("gate_environment()"):]
+    assert [ln.strip() for ln in gates.splitlines() if ln.strip() and not ln.strip().startswith("#")] == [
+        'gate_environment() { nothing; }',
+        'gate_before_tests() { nothing; }',
+        'gate_after_tests() {',
+        '"$py" -m pytest -q -p no:cacheprovider',
+        '}',
+        'after_publish() { nothing; }',
+    ]
+
+
 def test_a_release_runs_its_gates_in_order(after: tuple):
     tmp, steps, _ = after
     head = Release(tmp).git("rev-parse", "HEAD")
-    checks = "gh api repos/RazorII/gdocout/commits/HEAD/check-runs?check_name="
-    order = ["python -m pytest -q -p no:cacheprovider tests/test_release.py",
+    build = f"python build_wheel.py --commit {head}"
+    order = ["python - gdocout", "python -m pytest -q -p no:cacheprovider tests/test_release.py",
              "strict python -m pytest -q -p no:cacheprovider -rs --junitxml", "python helper.py no-skips",
              "python -m pytest -q -p no:cacheprovider", "gh api repos/RazorII/gdocout/immutable-releases",
-             "python helper.py immutable", f"python build_wheel.py --commit {head}",
-             "python helper.py wheel", "python helper.py notes", f"scan --strict {WHEEL} release-notes.md 3",
+             "python helper.py immutable",
              "gh api repos/RazorII/gdocout/actions/workflows/test.yml/runs?head_sha=HEAD&per_page=100",
-             "python helper.py ci-done", f"{checks}ci-ok&per_page=100", "python helper.py ci-ok",
+             "python helper.py ci-done", "gh api repos/RazorII/gdocout/commits/HEAD/check-runs?per_page=100",
+             "python helper.py ci-green", build, build, "python helper.py wheel", "python helper.py wheel",
              "gh api repos/RazorII/gdocout/check-runs/1/annotations", "python helper.py same-wheel",
+             "python helper.py notes", f"scan --strict {WHEEL} release-notes.md 3",
              f"git -c push.followTags=false push --atomic origin {head}:refs/heads/main refs/tags/v9.9.9",
              "gh api repos/RazorII/gdocout/releases?per_page=100"]
     assert [s[:len(o)] for s, o in zip(steps, order)] == order, steps
-    assert "tests/test_docs.py" in steps[1]
+    assert "tests/test_docs.py" in steps[2] and "tests/test_plugin_folder.py" in steps[2]
 
 
 def test_a_release_pushes_main_and_its_tag_and_publishes_the_wheel_with_its_hash_in_the_notes(after: tuple):
@@ -329,17 +360,21 @@ HUB = {
     "CI runs unreadable": (dict(runs="gh: Bad gateway (HTTP 502)"), "couldn't read test.yml's runs"),
     "no ci-ok": (dict(checks=[]), "no ci-ok check run by GitHub Actions on"),
     "only other checks": (dict(checks=[ran(name="wheel")]), "no ci-ok check run"),
-    "ci-ok by another app": (dict(checks=[ran(id=5, conclusion="failure"), ran(id=9, app="someone-else")]), "concluded failure"),
-    "ci-ok still running": (dict(checks=[ran(status="in_progress", conclusion=None)]), "hasn't finished (in_progress)"),
-    "ci-ok failed": (dict(checks=[ran(conclusion="failure")]), "concluded failure"),
-    "ci-ok cancelled": (dict(checks=[ran(conclusion="cancelled")]), "concluded cancelled"),
+    "ci-ok by another app": (dict(checks=[WHEEL_JOB, ran(id=5, conclusion="failure"), ran(id=9, app="someone-else")]), "concluded failure"),
+    "ci-ok still running": (dict(checks=[WHEEL_JOB, ran(status="in_progress", conclusion=None)]), "hasn't finished (in_progress)"),
+    "ci-ok failed": (dict(checks=[WHEEL_JOB, ran(conclusion="failure")]), "concluded failure"),
+    "ci-ok cancelled": (dict(checks=[WHEEL_JOB, ran(conclusion="cancelled")]), "concluded cancelled"),
     "ci-ok green on another commit": (dict(checks=[ran(head="0" * 40)]), "no ci-ok check run"),
-    "ci-ok green, then red": (dict(checks=[ran(id=5), ran(id=9, conclusion="failure"), ran(id=4)]), "concluded failure"),
+    "ci-ok green, then red": (dict(checks=[WHEEL_JOB, ran(id=5), ran(id=9, conclusion="failure"), ran(id=4)]), "concluded failure"),
+    "ci-ok red, then green": (dict(checks=[WHEEL_JOB, ran(id=5, conclusion="failure"), ran(id=9)]), "run its failed jobs again on GitHub"),
+    "a red test job, green ci-ok": (dict(checks=[WHEEL_JOB, ran(), ran("test (macos-15)", id=3, conclusion="failure")]), "test (macos-15) on"),
+    "no wheel job": (dict(checks=[ran()]), "no wheel check run"),
+    "a cut-off list of checks": (dict(total=101), "listed only 2"),
     "commit not on GitHub": (dict(checks="gh: Not Found (HTTP 404)"), "GitHub has no commit"),
     "checks unreadable": (dict(checks="gh: Bad gateway (HTTP 502)"), "couldn't read the check runs"),
     "CI's wheel unknown": (dict(said={"1": [{"title": "", "message": f"{SHA}  {WHEEL}"}]}), "has 0 annotations titled wheel"),
     "CI's wheel empty": (dict(said={"1": [{"title": "wheel", "message": ""}]}), "has 0 annotations titled wheel"),
-    "CI built another wheel": (dict(said={"1": [{"title": "wheel", "message": f"{'0' * 64}  {WHEEL}"}]}), "CI built another wheel"),
+    "CI built another wheel": (dict(said={"1": [{"title": "wheel", "message": f"{'0' * 64}  {WHEEL}"}]}), "GitHub's Mac built another wheel"),
 }
 
 
@@ -356,8 +391,8 @@ COMMIT = "git commit -q --allow-empty -m 'not checked by anyone'"
 @pytest.mark.parametrize("when, do, says", [
     ("python3 -m pytest -q -p no:cacheprovider", COMMIT, "by the time the wheel was built"),
     ("scan *", COMMIT, "right before the tag"),
-    ("gh *check_name=ci-ok*", COMMIT, "right before the tag"),
-    ("gh *check_name=ci-ok*", "git checkout -q -b other", "now it's other at"),
+    ("gh *annotations*", COMMIT, "right before the tag"),
+    ("gh *annotations*", "git checkout -q -b other", "now it's other at"),
     ("scan *", "echo x > left.txt", "with uncommitted changes"),
 ], ids=["a commit during the suite", "a commit during the scan", "a commit while GitHub is asked", "another branch", "a new file"])
 def test_a_checkout_that_changes_meanwhile_stops_it(release: Release, when: str, do: str, says: str):
@@ -453,9 +488,8 @@ def test_release_notes_that_cant_be_filled_in_stop_it(release: Release, notes: b
 
 
 def test_the_notes_are_utf_8_whatever_the_locale(release: Release):
-    """The fake python3 also keeps Python from switching to UTF-8 by itself. Stopped at gate 6, after the scan."""
-    release.set(checks=[])
-    release.refused("no ci-ok check run", LC_ALL="C", LANG="C")
+    """The fake python3 also keeps Python from switching to UTF-8 by itself. The scan stops it, once it has the notes."""
+    release.refused("the release scan stopped the release", LC_ALL="C", LANG="C", SCAN_EXIT="1")
     notes = Path(f"{release.log}.scanned").read_bytes().decode("utf-8")
     assert notes == NOTES.replace("<…>", SHA)
 
@@ -479,8 +513,6 @@ def test_a_wrong_command_line_runs_nothing(release: Release, args: tuple, env: d
     (("-a", "v9.9.9", "-m", "gdocout 9.9.9", "-m", "some private words"), "with another message"),
 ], ids=["another commit", "lightweight", "another message", "more message"])
 def test_a_tag_that_isnt_this_releases_is_never_pushed(release: Release, tag: tuple, says: str):
-    """It gets that far although ci-ok was red once on this commit: the newest run counts, and its annotation."""
-    release.set(checks=[ran(id=4, conclusion="failure"), ran(id=9)], said={"4": [], "9": GREEN["said"]["1"]})
     release.git("tag", *tag)
     r = release.release()
     assert r.returncode != 0 and says in r.stdout, r.stdout
