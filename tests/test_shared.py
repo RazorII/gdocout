@@ -246,16 +246,32 @@ def test_names_gdocout_needs_itself_are_not_given_away(folder, http, tmp_path):
 
 
 def test_folders_too_deep_for_this_computer_fail_by_name(folder, http, tmp_path):
-    longest = os.pathconf(tmp_path, "PC_PATH_MAX") if hasattr(os, "pathconf") else 32_767  # Windows, with long paths turned on
-    levels = longest // 190 + 2
+    windows = os.name == "nt"  # GitHub's has long paths turned on, so there the end comes later
+    levels = (32_767 if windows else os.pathconf(tmp_path, "PC_PATH_MAX")) // 190 + 2
     for i in range(levels):
         folder.folders[f"deep{i}aaaaaaa"] = ("d", [item("folder", f"deep{i + 1}aaaaaaa", "x" * 190), item("image/jpeg", "photo1aaaaaa", "a.jpg")])
     folder.folders[f"deep{levels}aaaaaaa"] = ("d", [])
     folder.folders[ROOT] = ("Deep", [item("folder", "deep0aaaaaaa", "Top"), item("document", "okdoc1aaaaaa", "Minutes")])
     said = []
+    if windows:
+        with pytest.raises(run.RunError, match="too long for Windows: Top/xxx.*With --flat"):
+            run.copy_library(options(http, tmp_path / "Copy"))
+        return
     res = run.copy_library(options(http, tmp_path / "Copy", say=said.append))
     assert res.code == run.EXIT_FAILED and res.summary["counts"]["failed"] >= 1 and (tmp_path / "Copy/Minutes.docx").exists()
     assert res.summary["counts"]["copied"] >= 2 and any("xxx" in m for m in said)
+
+
+def test_a_path_too_long_for_windows_is_an_error_before_anything_is_copied(folder, http, tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "LONGEST", len(str(tmp_path / "Copy")) + 100)
+    folder.folders[ROOT][1].append(item("folder", "deepfolder1aa", "x" * 101))
+    folder.folders["deepfolder1aa"] = ("d", [])
+    with pytest.raises(run.RunError, match="too long for Windows: xxx.*With --flat"):
+        run.copy_library(options(http, tmp_path / "Copy"))
+    assert not list((tmp_path / "Copy").rglob("*.docx"))
+    assert run.copy_library(options(http, tmp_path / "Flat", flat=True)).code == run.EXIT_OK
+    monkeypatch.setattr(run, "LONGEST", len(str(tmp_path / "Copy")) + 101 + 1)
+    assert run.copy_library(options(http, tmp_path / "Fits")).code == run.EXIT_OK
 
 
 def test_a_folder_whose_link_cannot_be_read_is_an_error(folder, http):

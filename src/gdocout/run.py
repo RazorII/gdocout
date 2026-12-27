@@ -75,6 +75,7 @@ OLDER = "It changed since the last copy, but only a placeholder is on this compu
 STOPPED_BY_HAND = "Stopped by hand. Everything finished so far is saved; run the same command again to continue."
 NOT_ALLOWED = (errno.EACCES, errno.EPERM, errno.EROFS)
 TOO_LONG = (errno.ENAMETOOLONG, errno.ENOENT)  # Windows says the second; the names come from a shared folder
+LONGEST = 32_000 if os.name == "nt" else 0  # Python itself refuses paths over 32,767 there, and not with an OSError
 EXPORTS_PER_MINUTE = 140  # measured 2026-10-24 end to end on 200 files, slow start included (8 at once peaks near 220)
 
 
@@ -469,6 +470,11 @@ class _Run:
             stop = RunError("Stopped before gdocout knew what's in the folder. Start it again to continue.")
             stop.code = EXIT_INTERRUPTED
             raise stop
+        if LONGEST and not self.o.flat:
+            for rel in (*found.inventory.dirs, *(e.rel for e in found.inventory.entries)):
+                if len(str(self.dst / rel)) > LONGEST:
+                    raise RunError(f"Folders inside folders make a path here that's too long for Windows: {rel[:80]}… "
+                                   "With --flat and a new destination, all files go into one folder.")
         for gid, rel in found.folders.items():
             folders[gid] = [*(r for r in folders.get(gid, ()) if r != rel), rel]
         self.state.set("folders", folders)
