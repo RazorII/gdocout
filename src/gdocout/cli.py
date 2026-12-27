@@ -232,13 +232,16 @@ def _scan(args) -> int:
         print(f"  {s['by_status']['skipped']} left out by the rules chosen")
     print(f"  {s['estimate_note']}")
     for st, a in s["attention"].items():
-        label = "shortcuts, not followed" if st == LINK and a["count"] > 1 else a["label"].lower()
-        print(f"  {a['count']} {label}: " + ", ".join(a["examples"][:3]) + (" …" if a["count"] > 3 else ""))
+        print(f"  {a['count']} {_label(st, a['count'])}: " + ", ".join(a["examples"][:3]) + (" …" if a["count"] > 3 else ""))
         if a.get("hint"):
             print(f"  {a['hint']}")
     if s["renamed"]:
         print(f"  {s['renamed']} would be renamed to avoid a clash")
     return 0
+
+
+def _label(status: str, n: int) -> str:
+    return "shortcuts, not followed" if status == LINK and n > 1 else LABELS[status].lower()
 
 
 def _copy(args) -> int:
@@ -427,7 +430,7 @@ def _one_folder(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[
         return {"url": url, "status": FAILED, "note": str(err), "code": getattr(err, "code", run.EXIT_USAGE)}
     s = res.summary
     done = sum(n for st, n in s["counts"].items() if st in DONE)
-    rest = ", ".join(f"{n} {LABELS[st].lower()}" for st, n in s["counts"].items() if st not in DONE)
+    rest = ", ".join(f"{n} {_label(st, n)}" for st, n in s["counts"].items() if st not in DONE)
     code = res.code or (run.EXIT_FAILED if s["files"] and not done else run.EXIT_OK)
     return {"url": url, "status": COPIED if code == run.EXIT_OK else FAILED, "file": str(into), "counts": s["counts"], "report": s["report"],
             "note": f"{done} of {count(s['files'], 'file')} saved" + (f"; {rest}" if rest else "") + f". Report: {s['report']}", "code": code}

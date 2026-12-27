@@ -430,6 +430,12 @@ def test_a_folder_nothing_came_from_is_not_called_copied(link, folder):
     assert r["status"] == "failed" and "0 of 1 file saved; 1 download turned off" in r["note"]
 
 
+def test_two_shortcuts_are_not_called_one(link, folder):
+    folder.folders[ROOT] = ("Mixed", [item("document", "okdoc1aaaaaa", "One"), item("document", "okdoc2aaaaaa", "Two", target="okdoc2aaaaaa"),
+                                      item("document", "okdoc3aaaaaa", "Three", target="okdoc3aaaaaa")])
+    assert "1 of 3 files saved; 2 shortcuts, not followed." in link(LINK)[0]["note"]
+
+
 def test_an_empty_folder_is_no_failure(link, folder):
     folder.folders[ROOT] = ("Nothing", [])
     assert link(LINK)[0]["status"] == "copied"
