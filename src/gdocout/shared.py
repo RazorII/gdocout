@@ -17,11 +17,11 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from . import fetch, google
 from .inventory import RESERVED_ROOT, Inventory, norm, split_ext
-from .model import LINK, NO_FORMAT, NOT_FOLLOWED, UNREADABLE, Entry, count
+from .model import FAILED, LINK, NO_FORMAT, NOT_FOLLOWED, UNREADABLE, Entry, count
 
 PAGE = "https://drive.google.com/embeddedfolderview?id="
 MOST = 64 << 20  # bytes of one page; at about 900 a file that's some 70,000 files in one folder
@@ -37,9 +37,9 @@ SHORTCUT = "a shortcut to a file or folder kept somewhere else; not followed"
 
 
 class FolderError(Exception):
-    def __init__(self, message: str, throttled: bool = False):
+    def __init__(self, message: str, throttled: bool = False, offline: bool = False):
         super().__init__(message)
-        self.throttled = throttled
+        self.throttled, self.offline = throttled, offline
 
 
 @dataclass
@@ -110,9 +110,20 @@ def read(page: str) -> Tuple[str, List[Item]]:
     return p.title, p.items
 
 
+def breaks(c: str) -> bool:
+    """Whether a character ends a line, somewhere, or controls a terminal."""
+    return unicodedata.category(c) in ("Cc", "Zl", "Zp")
+
+
+def ending(name: str) -> str:
+    """The ending that tells what a file is, with its dot; empty for "Minutes v1.2" and "Meeting 1.5 notes"."""
+    ext = split_ext(name)[1]
+    return ext if re.fullmatch(r"\.(?=.*[A-Za-z])[\w+~-]{1,16}", ext) else ""
+
+
 def clean(name: str) -> str:
     """A name from Google as one this computer can use. Drive allows any character, slashes too."""
-    name = "".join("_" if c in "/\\" or unicodedata.category(c) == "Cc" else c for c in name).strip()
+    name = "".join("_" if c in "/\\" or breaks(c) else c for c in name).strip()
     if sys.platform == "win32":
         name = re.sub(r'[<>:"|?*]', "_", name).rstrip(". ")
         if re.match(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\.|$)", name):
@@ -122,11 +133,14 @@ def clean(name: str) -> str:
         base, ext = name, ""
     room = LONGEST - len(ext.encode("utf-8"))
     name = base.encode("utf-8")[:room].decode("utf-8", "ignore").rstrip(". " if sys.platform == "win32" else " ") + ext
+    if norm(name).endswith(fetch.PARTIAL):  # or it would be cleared away as half a download, or another's rest added to it
+        name += "_"
     return "_" if name in ("", ".", "..") else name
 
 
-def _get(http: fetch.Http, gid: str, key: str, wait: Callable[[float], None], page: str = PAGE, most: int = MOST) -> fetch.Response:
-    waits = list(WAITS)
+def _get(http: fetch.Http, gid: str, key: str, wait: Callable[[float], None], page: str = PAGE, most: int = MOST,
+         tries: Optional[int] = None) -> fetch.Response:
+    waits = list(WAITS[:tries])
     while True:
         r = http.get(google.with_key(page + gid, key), {"Accept-Language": "en", **google.key_header(gid, key)}, most=most)
         slow = fetch.throttled(r)
@@ -136,7 +150,7 @@ def _get(http: fetch.Http, gid: str, key: str, wait: Callable[[float], None], pa
             if slow:
                 raise FolderError("Google asked to slow down before gdocout knew what's in the folder. "
                                   "Wait an hour or more and run the same command again.", throttled=True)
-            raise FolderError(f"couldn't look into the folder: {r.error or f'Google answered {r.status}'}")
+            raise FolderError(f"couldn't look into the folder: {r.error or f'Google answered {r.status}'}", offline=bool(r.error))
         pause = waits.pop(0)
         wait(pause if r.retry_after is None else min(60.0, r.retry_after))
 
@@ -153,9 +167,9 @@ def _refusal(r: fetch.Response, what: str = "folder") -> str:
     return ""
 
 
-def _page(http: fetch.Http, gid: str, key: str, wait: Callable[[float], None]) -> Tuple[str, str, List[Item]]:
+def _page(http: fetch.Http, gid: str, key: str, wait: Callable[[float], None], tries: Optional[int] = None) -> Tuple[str, str, List[Item]]:
     """(why it can't be opened, the folder's name, what's in it)"""
-    r = _get(http, gid, key, wait)
+    r = _get(http, gid, key, wait, tries=tries)
     why = _refusal(r)
     if why:
         return why, "", []
@@ -171,10 +185,10 @@ def name_of(http: fetch.Http, link: Tuple[str, str], wait: Callable[[float], Non
     return clean(name)
 
 
-def _target(http: fetch.Http, item: Item, wait: Callable[[float], None]) -> Tuple[str, List[str]]:
+def _target(http: fetch.Http, item: Item, wait: Callable[[float], None], tries: Optional[int] = None) -> Tuple[str, List[str]]:
     """(why it can't be followed, [the address of what a shortcut leads to, its name])"""
     _, gid, key = google.parse_link(item.href) or ("", item.gid, "")
-    r = _get(http, gid, key, wait, OPEN, 1 << 16)
+    r = _get(http, gid, key, wait, OPEN, 1 << 16, tries)
     why = _refusal(r, "file")
     if why:
         return ("what it leads to was deleted" if r.status in (404, 410) else
@@ -209,6 +223,7 @@ class _Names:
     def __init__(self, known: Dict[str, List[str]]):
         self.known = known
         self.used = {""}
+        self.given: Set[str] = set()
         self.taken = {norm(name) for name in RESERVED_ROOT} | {norm(rel) for rels in known.values() for rel in rels}
 
     def before(self, gid: str, parent: str, name: str, ext: str) -> str:
@@ -216,6 +231,7 @@ class _Names:
         same = re.compile(re.escape(parent + base) + r"(?: \(\d+\))?" + re.escape(end))
         rel = next((r for r in self.known.get(gid, ()) if same.fullmatch(r) and r not in self.used), "")
         self.used.add(rel)
+        self.given.add(norm(rel))
         return rel
 
     def new(self, parent: str, name: str, ext: str) -> str:
@@ -225,26 +241,76 @@ class _Names:
             n += 1
             rel = f"{parent}{base} ({n}){end}"
         self.taken.add(norm(rel))
+        self.given.add(norm(rel))
+        return rel
+
+    def only_listed(self, parent: str, name: str) -> str:
+        """For a shortcut that isn't followed. It gets no file, so it may have the name of one from an earlier run."""
+        base, end = split_ext(name)
+        n, rel = 1, parent + name
+        while norm(rel) in self.given:
+            n += 1
+            rel = f"{parent}{base} ({n}){end}"
+        self.taken.add(norm(rel))
+        self.given.add(norm(rel))
         return rel
 
 
 def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = lambda m: None,
          wait: Callable[[float], None] = time.sleep, cancelled: Callable[[], bool] = lambda: False,
-         known: Optional[Dict[str, List[str]]] = None, follow: bool = True, targets: Optional[Dict[str, List[str]]] = None) -> Found:
+         known: Optional[Dict[str, List[str]]] = None, follow: bool = True, targets: Optional[Dict[str, List[str]]] = None,
+         ask_again: bool = False) -> Found:
     """Everything in the folder and the folders inside it, as the copy engine wants it. `known`: ID -> its paths so far.
 
     `follow`: also what its shortcuts lead to. Folders behind them come last, so that one which is in the folder anyway
     keeps its own place, and none is looked into twice, so that a shortcut back to where it came from ends there.
-    `targets`: what is known about shortcuts from earlier runs. Where one leads never changes.
+    `targets`: what is known about shortcuts from earlier runs; what this one learns is added at once. Where a shortcut
+    leads never changes, but the key in its target's address can: `ask_again`.
+    A shortcut Google has trouble with doesn't hold up the rest, unless what it leads to was copied before: then it would
+    look as if that had gone.
     """
-    found, last, names = Found("", targets=dict(targets or {})), time.monotonic(), _Names(known or {})
-    inv, seen = found.inventory, {link[0]: ""}
+    known = known or {}
+    found, last, names = Found("", targets={} if targets is None else targets), time.monotonic(), _Names(known)
+    inv, seen, trouble = found.inventory, {link[0]: ""}, []  # type: Inventory, Dict[str, str], List[str]
     todo = [(link[0], link[1], "")]
     later: List[Tuple[str, str, str]] = []  # folders behind shortcuts
 
     def not_twice(gid: str, rel: str) -> None:
         inv.entries.append(Entry(rel, "file", "", status=LINK, note="the same folder as " + (
             f"{seen[gid]}, where its files are" if seen[gid] else "the one being copied") + "; not copied twice"))
+
+    def tries() -> Optional[int]:
+        return 1 if trouble else None  # when Google has trouble with many, they aren't all waited for
+
+    def failed(rel: str, err: FolderError) -> Entry:
+        if err.throttled or err.offline:
+            raise err
+        trouble.append(rel)
+        why = str(err).replace("couldn't look into the folder: ", "").rstrip(".")
+        return Entry(rel, "file", "", status=FAILED, facts={"was": {}},
+                     note=f"a shortcut that couldn't be followed this time: {why}. Run gdocout again to try once more.")
+
+    def leads_to(item: Item) -> str:
+        """Find out where a shortcut leads, or return why that can't be known."""
+        before = found.targets.get(item.gid)
+        if before is None or ask_again:
+            try:
+                why, target = _target(http, item, wait, tries())
+            except FolderError as err:
+                if before is None or err.throttled or err.offline:
+                    raise
+                why, target = str(err), []
+            if why and before is None:
+                return why
+            found.targets[item.gid] = before if why else target
+        return ""
+
+    def nearest() -> int:
+        """Which of the folders behind shortcuts is next: with several shortcuts to one, that where its files are already."""
+        def rank(i: int) -> int:
+            gid, _, rel = later[i]
+            return 0 if gid in seen or gid not in known or rel == known[gid][-1] else 1 if rel in known[gid] else 2
+        return min(range(len(later)), key=rank)
 
     def report() -> None:
         nonlocal last
@@ -254,11 +320,19 @@ def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = l
 
     while (todo or later) and not cancelled():
         linked = not todo
-        gid, key, folder = (later if linked else todo).pop(0)
+        gid, key, folder = later.pop(nearest()) if linked else todo.pop(0)
         if linked and gid in seen:
             not_twice(gid, folder)
             continue
-        why, title, items = _page(http, gid, key, wait)
+        try:
+            why, title, items = _page(http, gid, key, wait, tries() if linked else None)
+        except FolderError as err:
+            if not linked:
+                raise
+            if gid in known:
+                raise FolderError(f"{err} It's the folder behind the shortcut {folder}.", err.throttled, err.offline) from None
+            inv.entries.append(failed(folder, err))
+            continue
         if linked and why:
             inv.entries.append(Entry(folder, "file", "", status=LINK, note=f"{SHORTCUT}: the folder can't be opened ({why})"))
             continue
@@ -273,6 +347,7 @@ def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = l
         elif why:
             inv.entries.append(Entry(folder, "file", "", status=UNREADABLE, note=f"couldn't open this folder ({why})"))
         parent = folder + "/" if folder else ""
+        listed: List[Tuple[Entry, str]] = []
         there = []  # (item, its ID, the folder it is, its entry otherwise, its name, the ending gdocout adds)
         for item in sorted(items, key=lambda i: (i.name, i.gid)):
             if cancelled():
@@ -282,22 +357,25 @@ def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = l
             if item.type == GOOGLE_TYPE + "shortcut":
                 item.shortcut = True
             if item.shortcut and not follow:
-                there.append((item, "", None, Entry("", "file", "", status=LINK, note=f"{SHORTCUT}. {NOT_FOLLOWED}"), name, ""))
+                inv.entries.append(Entry("", "file", "", status=LINK, note=f"{SHORTCUT}. {NOT_FOLLOWED}"))
+                listed.append((inv.entries[-1], name))
                 continue
             to = google.parse_link(item.href)
             if item.shortcut and not inside and to and (to[0] or to[1] != item.gid):
                 item.type = ""  # the link is the target's already, as it always is for a folder
             elif item.shortcut and not inside:
-                if item.gid not in found.targets:
-                    why, target = _target(http, item, wait)
-                    if why:
-                        there.append((item, "", None, Entry("", "file", "", status=LINK, note=f"{SHORTCUT}: {why}"), name, ""))
-                        continue
-                    found.targets[item.gid] = target
+                try:
+                    why = leads_to(item)
+                except FolderError as err:
+                    there.append((item, "", None, failed(name, err), name, ""))
+                    continue
+                if why:
+                    there.append((item, "", None, Entry("", "file", "", status=LINK, note=f"{SHORTCUT}: {why}"), name, ""))
+                    continue
                 item.href, real = found.targets[item.gid]
                 item.type, inside = "", google.folder_link(item.href)
-                end = split_ext(clean(real))[1]
-                if not inside and not google.parse_link(item.href)[0] and not split_ext(name)[1]:
+                end = ending(clean(real))
+                if not inside and not google.parse_link(item.href)[0] and not name.lower().endswith(end.lower()):
                     name += end  # Drive lets a shortcut have any name, also one that doesn't say what it is
             if inside:
                 there.append((item, inside[0], inside, None, name, ""))
@@ -321,4 +399,6 @@ def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = l
                 inv.dirs.append(rel)
                 found.folders[gid] = rel
                 todo.append((*inside, rel))
+        for e, name in listed:
+            e.rel = names.only_listed(parent, name)
     return found

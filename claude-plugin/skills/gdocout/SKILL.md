@@ -26,7 +26,7 @@ Use whichever works for everything below. This plugin doesn't install gdocout. I
 gdocout link URL [URL ...] --dest FOLDER [--format pdf] --json
 ```
 
-Docs become .docx, Sheets .xlsx, Slides .pptx unless `--format` says otherwise (`pdf`, `odt`, `md`, `epub` for Docs; `pdf`, `ods` for Sheets; `pdf`, `odp` for Slides). The link of an ordinary file (a PDF, a photo) saves that file as it is. More options: `--name NAME` for one link; `--links-from FILE` for a list, one link per line (`-` reads it from standard input); `--if-exists skip|replace` when a file of that name is there already (the default saves "NAME (2)"; use `replace` only when the user asked for it, because the old file is gone then); `--speed 5MB` to leave some of the connection free. Ask where to save if the user hasn't said. Report each result's `status` in plain words (section 5).
+Docs become .docx, Sheets .xlsx, Slides .pptx unless `--format` says otherwise (`pdf`, `odt`, `md`, `epub` for Docs; `pdf`, `ods` for Sheets; `pdf`, `odp` for Slides). The link of an ordinary file (a PDF, a photo) saves that file as it is. More options: `--name NAME` for one link; `--links-from FILE` for a list, one link per line (`-` reads it from standard input); `--if-exists skip|replace` when a file of that name is there already (the default saves "NAME (2)"; use `replace` only when the user asked for it, because the old file is gone then; with `skip`, read each `note`: it says when the file that's there has another size or date, so it may be a different one); `--speed 5MB` to leave some of the connection free. Ask where to save if the user hasn't said. Report each result's `status` in plain words (section 5).
 
 ## 2b. The link of a whole shared folder
 

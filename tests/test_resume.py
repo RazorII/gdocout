@@ -12,6 +12,7 @@ from gdocout import cli, fetch, run
 from gdocout.model import Entry
 
 GID, BIG = "bigfile1aaaa", bytes(range(256)) * 1200  # 307,200 bytes
+AFTER = "bytes={}-".format  # what a part of that many bytes and one asks for: its last byte is fetched again
 FILM = Entry(rel="Film.bin", kind="file", ext=".bin", gid=GID)
 
 
@@ -34,9 +35,9 @@ def test_it_goes_on_where_it_broke_off(big, http, tmp_path, part):
     assert first.signal == fetch.TRANSIENT and first.grew and "100000 of 307200 bytes" in first.note
     assert part.read_bytes() == BIG[:100_000] and not (tmp_path / "Film.bin").exists()
     second = fetch.download(http, FILM, tmp_path / "Film.bin")
-    assert second.grew and "150000 of 307200 bytes" in second.note and part.read_bytes() == BIG[:150_000]
+    assert second.grew and "149999 of 307200 bytes" in second.note and part.read_bytes() == BIG[:149_999]
     assert fetch.download(http, FILM, tmp_path / "Film.bin").status == "copied"
-    assert (tmp_path / "Film.bin").read_bytes() == BIG and not part.exists() and big.ranges == ["", "bytes=100000-", "bytes=150000-"]
+    assert (tmp_path / "Film.bin").read_bytes() == BIG and not part.exists() and big.ranges == ["", AFTER(99_999), AFTER(149_998)]
     assert int(os.stat(tmp_path / "Film.bin").st_mtime) == 1798348848
 
 
@@ -57,7 +58,7 @@ def test_a_part_that_does_not_fit_is_never_used(big, http, tmp_path, part, why):
     else:
         big.dates[GID] = ""
     assert fetch.download(http, FILM, tmp_path / "Film.bin").status == "copied"
-    assert (tmp_path / "Film.bin").read_bytes() == big.files[GID][1] and big.ranges == ["", "bytes=100000-", ""]
+    assert (tmp_path / "Film.bin").read_bytes() == big.files[GID][1] and big.ranges == ["", AFTER(99_999), ""]
 
 
 def test_a_small_part_is_not_kept(big, http, tmp_path, part):
@@ -78,7 +79,7 @@ def test_an_answer_that_isnt_the_file_leaves_the_part_as_it_was(big, http, tmp_p
     assert part.exists() == stays and (not stays or part.read_bytes() == BIG[:100_000])
     big.files[GID] = ("Film.bin", BIG)
     fetch.download(http, FILM, tmp_path / "Film.bin")
-    assert (tmp_path / "Film.bin").read_bytes() == BIG and big.ranges[-1] == ("bytes=100000-" if stays else "")
+    assert (tmp_path / "Film.bin").read_bytes() == BIG and big.ranges[-1] == (AFTER(99_999) if stays else "")
 
 
 @pytest.mark.parametrize("kind", ["symlink", "hard link"])
@@ -107,7 +108,7 @@ def test_a_folder_copy_gives_up_when_it_gets_nowhere_and_the_next_run_goes_on(bi
     assert res.summary["counts"] == {"failed": 1} and (dest / ("Film.bin" + fetch.PARTIAL)).stat().st_size == 40_000
     big.ranges.clear()
     res = run.copy_library(options(http, dest))
-    assert res.summary["counts"] == {"copied": 1} and (dest / "Film.bin").read_bytes() == BIG and big.ranges == ["bytes=40000-"]
+    assert res.summary["counts"] == {"copied": 1} and (dest / "Film.bin").read_bytes() == BIG and big.ranges == [AFTER(39_999)]
 
 
 def test_parts_nobody_goes_on_with_are_cleared_away(big, http, tmp_path):
@@ -133,7 +134,7 @@ def test_stopping_leaves_the_part_for_the_next_run(big, http, tmp_path, monkeypa
     size = left.stat().st_size
     http2 = fetch.Http(timeout=10, rewrite=big.rewrite)
     assert run.copy_library(options(http2, dest)).summary["counts"] == {"copied": 1}
-    assert (dest / "Film.bin").read_bytes() == BIG and big.ranges[-1] == f"bytes={size}-"
+    assert (dest / "Film.bin").read_bytes() == BIG and big.ranges[-1] == AFTER(size - 1)
 
 
 def test_a_part_that_cannot_be_written_to_starts_afresh(big, http, tmp_path):
@@ -145,6 +146,79 @@ def test_a_part_that_cannot_be_written_to_starts_afresh(big, http, tmp_path):
     assert big.ranges[-1] == "" or os.name != "nt" and os.geteuid() == 0
 
 
+def test_a_part_that_is_complete_only_needs_its_name(big, http, tmp_path, part):
+    """As after a stop in the moment in which the last piece came in."""
+    part.write_bytes(BIG)
+    os.utime(part, (1798348848, 1798348848))
+    assert fetch.download(http, FILM, tmp_path / "Film.bin").status == "copied"
+    assert (tmp_path / "Film.bin").read_bytes() == BIG and big.ranges == [AFTER(len(BIG) - 1)]
+
+
+def test_what_cannot_be_put_in_place_now_is_not_downloaded_again(big, http, tmp_path, part):
+    def place(path):
+        raise OSError("the run was stopped")
+    with pytest.raises(OSError):
+        fetch.download(http, FILM, tmp_path / "Film.bin", place)
+    assert part.read_bytes() == BIG
+    assert fetch.download(http, FILM, tmp_path / "Film.bin").status == "copied" and big.ranges == ["", AFTER(len(BIG) - 1)]
+
+
+def test_a_stop_after_the_last_piece_stops_nothing(big, http, tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "CHUNK", len(BIG))
+    assert fetch.download(http, FILM, tmp_path / "Film.bin", stop=lambda: True).status == "copied"
+
+
+def test_an_answer_with_less_than_the_rest_is_not_the_whole_file(big, http, tmp_path, part, monkeypatch):
+    big.cut[GID] = [100_000]
+    fetch.download(http, FILM, tmp_path / "Film.bin")
+    real = big.answer
+    rest = {"Content-Disposition": 'attachment; filename="Film.bin"', "Last-Modified": "Sun, 27 Dec 2026 05:20:48 GMT", "Content-Range": f"bytes 99999-199999/{len(BIG)}"}
+    monkeypatch.setattr(big, "answer", lambda path: (206, "application/octet-stream", BIG[99_999:200_000], rest))
+    out = fetch.download(http, FILM, tmp_path / "Film.bin")
+    assert out.signal == fetch.TRANSIENT and "200000 of 307200" in out.note and part.read_bytes() == BIG[:200_000]
+    monkeypatch.setattr(big, "answer", real)
+    assert fetch.download(http, FILM, tmp_path / "Film.bin").status == "copied" and (tmp_path / "Film.bin").read_bytes() == BIG
+
+
+@pytest.mark.parametrize("name", ["Film.bin.gdocout-partial", "Film.bin.GDOCOUT-Partial"])
+def test_a_file_named_like_a_part_is_not_taken_for_one(big, http, tmp_path, name):
+    dest, theirs = tmp_path / "Copy", b"theirs" * 10_000
+    big.files["theirs1aaaaa"] = (name, theirs)
+    big.folders[ROOT] = ("Films", [item("application/octet-stream", "theirs1aaaaa", name), item("application/octet-stream", GID, "Film.bin")])
+    for _ in range(2):
+        assert run.copy_library(options(http, dest)).summary["counts"] == {"copied": 2}
+        assert (dest / "Film.bin").read_bytes() == BIG and (dest / (name + "_")).read_bytes() == theirs and big.ranges == ["", ""]
+
+
+def test_nor_a_folder_named_like_one(big, http, tmp_path):
+    big.folders["theirs1aaaaa"] = ("x", [item("application/octet-stream", GID, "Other.bin")])
+    big.folders[ROOT] = ("Films", [item("folder", "theirs1aaaaa", "Film.bin.gdocout-partial"), item("application/octet-stream", GID, "Film.bin")])
+    assert run.copy_library(options(http, tmp_path / "Copy")).summary["counts"] == {"copied": 2}
+    assert (tmp_path / "Copy/Film.bin").read_bytes() == (tmp_path / "Copy/Film.bin.gdocout-partial_/Other.bin").read_bytes() == BIG
+
+
+@pytest.mark.parametrize("kind", ["symlink", "hard link"])
+def test_a_folder_copy_does_not_empty_the_file_behind_a_link(big, http, tmp_path, kind):
+    dest, theirs = tmp_path / "Copy", tmp_path / "Theirs.bin"
+    dest.mkdir()
+    theirs.write_bytes(b"theirs" * 10_000)
+    part = dest / ("Film.bin" + fetch.PARTIAL)
+    try:
+        part.symlink_to(theirs) if kind == "symlink" else os.link(theirs, part)
+    except OSError:
+        pytest.skip("this system doesn't let the test make links")
+    run._ready(dest / "Film.bin")
+    assert theirs.read_bytes() == b"theirs" * 10_000 and not os.path.lexists(part)
+
+
+def test_after_a_folder_a_big_file_still_comes_in_one_piece(big, http, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.fetch, "Http", lambda **kw: http)
+    monkeypatch.setattr(cli, "_pause", lambda s: None)
+    links = [f"https://drive.google.com/drive/folders/{ROOT}", f"https://drive.google.com/file/d/{GID}/view"]
+    assert cli.main(["link", *links, "--dest", str(tmp_path / "Saved")]) == 0
+    assert (tmp_path / "Saved/Film.bin").read_bytes() == BIG and big.ranges == ["", ""]
+
+
 def test_the_link_command_goes_on_too(big, http, tmp_path, monkeypatch):
     monkeypatch.setattr(cli.fetch, "Http", lambda **kw: http)
     monkeypatch.setattr(cli, "_pause", lambda s: None)
@@ -152,7 +226,7 @@ def test_the_link_command_goes_on_too(big, http, tmp_path, monkeypatch):
     big.cut[GID] = [40_000] * 2 + [0] * 3
     assert cli.main(args) == 1
     [left] = (tmp_path / "Saved").iterdir()
-    assert left.stat().st_size == 80_000
+    assert left.stat().st_size == 79_999
     assert cli.main(args) == 0 and [p.name for p in (tmp_path / "Saved").iterdir()] == ["Film.bin"]
     assert (tmp_path / "Saved/Film.bin").read_bytes() == BIG
 

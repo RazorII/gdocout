@@ -9,6 +9,8 @@ from test_run import fast_pacer
 from test_shared import LINK, ROOT, options, rels
 
 from gdocout import cli, run, shared
+from gdocout.inventory import STATE_DIR
+from gdocout.state import State
 
 DOC, FILE = "https://docs.google.com/document/d/{}/edit?usp=drive_open", "https://drive.google.com/file/d/{}/view?usp=drive_open"
 FOLDER = "https://drive.google.com/drive/folders/{}"
@@ -32,6 +34,14 @@ def club(fake_google):
         "short3aaaaaa": (FILE.format("photo1aaaaaa"), "IMG_1.jpg"), "short4aaaaaa": ("https://accounts.google.com/v3/signin/identifier", "Sign in"),
         "short6aaaaaa": ("https://sites.google.com/view/club", "Site")})
     return f
+
+
+def state(dest):
+    st = State(dest / STATE_DIR / "state.db")
+    try:
+        return list(st.load().values())
+    finally:
+        st.close()
 
 
 def asked(fake, what="/drive/open"):
@@ -111,6 +121,105 @@ def test_a_resource_key_goes_along_and_comes_back(club, http):
     assert "resourcekey=0-in" in asked(club)[0] and (e.gid, e.key) == ("pdf1aaaaaaaa", "0-out")
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_the_files_behind_two_shortcuts_stay_where_they_are(club, http, tmp_path, before):
+    dest = tmp_path / "Copy"
+    run.copy_library(options(http, dest))
+    club.folders[ROOT][1].insert(0 if before else 99, item("folder", "short0aaaaaa", "A shortcut", target="partners1aaa"))
+    club.hits.clear()
+    s = run.copy_library(options(http, dest)).summary
+    assert s["counts"] == {"converted": 4, "copied": 3, "link": 4} and not (dest / "A shortcut").exists()
+    assert not asked(club, "/usercontent") and not asked(club, "/docs")
+
+
+def test_also_when_their_place_is_behind_another_shortcut(club, http, tmp_path):
+    dest = tmp_path / "Copy"
+    club.folders[ROOT] = ("Club", [item("folder", "short7aaaaaa", "Partners", target="partners1aaa")])
+    club.folders["partners1aaa"][1].append(item("folder", "short9aaaaaa", "Old maps", target="maps1aaaaaaa"))
+    club.folders["maps1aaaaaaa"] = ("Maps", [item("document", "okdoc8aaaaaa", "Map")])
+    run.copy_library(options(http, dest))
+    club.folders[ROOT][1].append(item("folder", "short0aaaaaa", "A shortcut", target="maps1aaaaaaa"))
+    s = run.copy_library(options(http, dest)).summary
+    assert (dest / "Partners/Old maps/Map.docx").exists() and not (dest / "A shortcut").exists() and "source_gone" not in s["counts"]
+
+
+def trouble_with(fake, *ids, answer=(500, "text/html", b"")):
+    real = fake.drive
+    fake.drive = lambda page, gid: answer if gid in ids else real(page, gid)
+    return lambda: setattr(fake, "drive", real)
+
+
+@pytest.mark.parametrize("gid, name, left", [("short2aaaaaa", "Leaflet", {"converted": 4, "copied": 2, "link": 3, "failed": 1}),
+                                             ("partners1aaa", "Partners", {"converted": 3, "copied": 2, "link": 3, "failed": 1})])
+def test_one_google_has_trouble_with_does_not_hold_up_the_rest(club, http, tmp_path, monkeypatch, gid, name, left):
+    monkeypatch.setattr(shared, "WAITS", (0, 0))
+    over = trouble_with(club, gid)
+    for _ in range(2):
+        res = run.copy_library(options(http, tmp_path / "Copy"))
+        assert res.summary["counts"] == left and res.code == run.EXIT_FAILED
+        assert name in res.summary["attention"]["failed"]["examples"][0]
+    over()
+    res = run.copy_library(options(http, tmp_path / "Copy"))
+    assert res.summary["counts"] == {"converted": 4, "copied": 3, "link": 3} and res.code == run.EXIT_OK
+
+
+def test_a_linked_folder_with_a_page_of_its_own_kind(club, http):
+    club.folders["partners1aaa"] = b"<html><body>something else</body></html>"
+    [e] = [e for e in shared.look(http, (ROOT, "")).inventory.entries if e.rel == "Partners"]
+    assert e.status == "failed" and "isn't what gdocout expects" in e.note and "newer gdocout. Run gdocout again" in e.note
+
+
+def test_trouble_with_a_folder_copied_before_ends_the_run(club, http, tmp_path, monkeypatch):
+    """Or everything in it would be listed as gone."""
+    monkeypatch.setattr(shared, "WAITS", (0,))
+    run.copy_library(options(http, tmp_path / "Copy"))
+    trouble_with(club, "partners1aaa")
+    with pytest.raises(run.RunError, match="behind the shortcut Partners"):
+        run.copy_library(options(http, tmp_path / "Copy"))
+
+
+def test_with_a_lot_of_trouble_they_are_not_all_waited_for(club, http, monkeypatch):
+    monkeypatch.setattr(shared, "WAITS", (1, 2, 3))
+    waits = []
+    trouble_with(club, "short1aaaaaa", "short2aaaaaa", "short3aaaaaa")
+    shared.look(http, (ROOT, ""), wait=waits.append)
+    assert waits == [1, 2, 3, 1, 1]
+
+
+def test_what_is_known_stays_known_when_the_look_ends_early(club, http, tmp_path, monkeypatch):
+    monkeypatch.setattr(shared, "WAITS", ())
+    over = trouble_with(club, "short3aaaaaa", answer=(429, "text/html", b"slow"))
+    with pytest.raises(run.RunError, match="slow down"):
+        run.copy_library(options(http, tmp_path / "Copy"))
+    first = asked(club)
+    over()
+    club.hits.clear()
+    run.copy_library(options(http, tmp_path / "Copy"))
+    got_through = [h for h in first if h[-12:] in club.targets and "short3" not in h and "short4" not in h and "short6" not in h]
+    assert got_through and not set(got_through) & set(asked(club))
+
+
+def test_recheck_asks_again_where_they_lead(club, http, tmp_path):
+    club.targets["short1aaaaaa"] = (DOC.format("okdoc4aaaaaa") + "&resourcekey=0-old", "House rules")
+    run.copy_library(options(http, tmp_path / "Copy"))
+    club.targets["short1aaaaaa"] = (DOC.format("okdoc4aaaaaa") + "&resourcekey=0-new", "House rules")
+    del club.targets["short2aaaaaa"]  # and one that can't be told any more is still known
+    (tmp_path / "Copy/Rules.docx").unlink()
+    club.hits.clear()
+    s = run.copy_library(options(http, tmp_path / "Copy", recheck=True)).summary
+    assert s["counts"] == {"converted": 4, "copied": 3, "link": 3}
+    assert any("okdoc4aaaaaa" in h and "0-new" in h for h in club.hits) and not any("0-old" in h for h in club.hits)
+
+
+@pytest.mark.parametrize("name, real, want", [
+    ("Minutes v1.2", "x.pdf", "Minutes v1.2.pdf"), ("Letter to Dr.Smith", "x.pdf", "Letter to Dr.Smith.pdf"), ("Photo.JPG", "x.jpg", "Photo.JPG"),
+    ("Notes", "Meeting 1.5 notes", "Notes"), ("Tool", "x.tar.gz", "Tool.gz")])
+def test_the_ending_that_tells_what_it_is(club, http, name, real, want):
+    club.folders[ROOT] = ("Club", [item("shortcut", "short2aaaaaa", name)])
+    club.targets["short2aaaaaa"] = (FILE.format("pdf1aaaaaaaa"), real)
+    assert [e.rel for e in shared.look(http, (ROOT, "")).inventory.entries] == [want]
+
+
 def test_no_shortcuts_only_lists_them_and_asks_nothing(club, http, tmp_path):
     s = run.copy_library(options(http, tmp_path / "Copy", follow=False)).summary
     assert s["counts"] == {"converted": 2, "link": 7} and not asked(club)
@@ -141,10 +250,27 @@ def test_leaving_them_out_later_keeps_what_is_there(club, http, tmp_path):
     (dest / "Rules.docx").write_bytes(b"edited")
     run.copy_library(options(http, dest, follow=False))
     assert (dest / "Rules.docx").read_bytes() == b"edited" and (dest / "Partners/Contract.docx").exists()
+    listed = {e.rel for e in state(dest) if e.status == "link"}
+    assert listed == {"Rules", "Leaflet", "Photo.jpg", "Closed", "Deleted", "Web page", "Partners"}
     club.hits.clear()
     s = run.copy_library(options(http, dest)).summary
     assert s["counts"] == {"converted": 4, "copied": 3, "link": 3} and (dest / "Rules.docx").read_bytes() == b"edited"
     assert sorted(p.name for p in dest.glob("Rules*")) == ["Rules.docx"] and not asked(club, "/docs")
+
+
+def test_a_shortcut_that_is_only_listed_does_not_free_the_name(club, http, tmp_path):
+    """A file is gone, a shortcut has its name, and then another file: the first one's copy stays."""
+    dest, pdf = tmp_path / "Copy", "application/pdf"
+    club.folders[ROOT] = ("Club", [item(pdf, "pdf1aaaaaaaa", "Plan.pdf")])
+    run.copy_library(options(http, dest))
+    club.folders[ROOT] = ("Club", [item("shortcut", "short2aaaaaa", "Plan.pdf")])
+    run.copy_library(options(http, dest, follow=False))
+    club.folders[ROOT] = ("Club", [item(pdf, "pdf2aaaaaaaa", "Plan.pdf")])
+    run.copy_library(options(http, dest))
+    assert (dest / "Plan.pdf").read_bytes() == b"%PDF-1.7 leaflet" and (dest / "Plan (2).pdf").read_bytes() == b"%PDF-1.7 map"
+    club.folders[ROOT][1].append(item(pdf, "pdf1aaaaaaaa", "Plan.pdf"))
+    club.hits.clear()
+    assert run.copy_library(options(http, dest)).summary["counts"]["copied"] == 2 and not asked(club, "/usercontent")
 
 
 def test_when_google_asks_to_slow_down_nothing_is_guessed(club, http, tmp_path, monkeypatch):

@@ -64,6 +64,7 @@ class Response:
     head: bytes = b""  # first bytes of the body
     filename: str = ""  # from Content-Disposition
     modified: Optional[float] = None  # from Last-Modified
+    size: Optional[int] = None  # of the whole file, also when only the rest of it comes
     error: str = ""  # network failure, when there's no HTTP answer at all
     final: bool = False  # that failure is a certificate problem: trying again can't help
     stale: bool = False  # what was there to go on from isn't a part of this file (any more)
@@ -150,19 +151,21 @@ class Http:
     def __init__(self, timeout: float = 120, rewrite: Optional[Callable[[str], str]] = None, speed: Optional[float] = None):
         self.timeout = timeout
         self.brake = _Brake(speed)
-        self.stop: Callable[[], bool] = lambda: False  # asked while a big ordinary file comes in: it can be continued later
         self.rewrite = rewrite or (lambda u: u)
         # No HTTPCookieProcessor: nothing is remembered between requests.
         self.tls = _tls_context()
         self.opener = urllib.request.build_opener(NoRedirectToSorry(), urllib.request.HTTPSHandler(context=self.tls))
 
     def get(self, url: str, headers: Optional[Dict[str, str]] = None, save_to: Optional[Path] = None,
-            most: int = 4096, resume: bool = False, want: Optional[Callable[[str], bool]] = None) -> Response:
+            most: int = 4096, resume: bool = False, want: Optional[Callable[[Response], bool]] = None,
+            stop: Callable[[], bool] = lambda: False) -> Response:
         """`resume`: go on from what's in `save_to`, and leave there what came if it breaks off.
-        `want` is asked with the file's name, before its content is downloaded."""
+        `want` is asked once the file's name, size and date are known, before its content is downloaded.
+        `stop` is asked while the content comes in: for a file that can be continued later."""
         start, since = _begun(save_to) if resume and save_to else (0, 0.0)
+        at = max(0, start - 1)  # its last byte once more: past the end there's no answer, and the part may be complete
         req = urllib.request.Request(self.rewrite(url), headers={
-            "User-Agent": USER_AGENT, **(headers or {}), **({"Range": f"bytes={start}-"} if start else {})})
+            "User-Agent": USER_AGENT, **(headers or {}), **({"Range": f"bytes={at}-"} if start else {})})
         r = Response()
         try:
             resp = self.opener.open(req, timeout=self.timeout)
@@ -190,13 +193,16 @@ class Http:
             r.content_type = resp.headers.get("Content-Type", "")
             r.filename = _filename(resp.headers.get("Content-Disposition", ""))
             r.modified = _date(resp.headers.get("Last-Modified"))
-            if want and r.status in (200, 206) and r.filename and not want(r.filename):
+            length, part_of = resp.headers.get("Content-Length") or "", resp.headers.get("Content-Range") or ""
+            whole = part_of.rpartition("/")[2] if r.status == 206 else ""
+            r.size = int(whole) if whole.isdigit() else (at if r.status == 206 else 0) + int(length) if length.isdigit() else None
+            if want and r.status in (200, 206) and r.filename and not want(r):
                 r.unwanted = True
                 return r
             page = False
             if start:
                 same = r.modified is not None and abs(r.modified - since) <= 2  # some disks keep only every second second
-                on = resp.headers.get("Content-Range", "").startswith(f"bytes {start}-")
+                on = part_of.startswith(f"bytes {at}-")
                 r.stale = r.status == 206 and not (same and on) or r.status == 200 and bool(r.filename)
                 if r.stale:
                     return r
@@ -206,24 +212,23 @@ class Http:
                     r.head = resp.read(most)
                 else:
                     with open(save_to, "ab" if start else "wb") as f:
-                        first, got = not start, 0
+                        first, here = True, at
                         while True:
                             block = resp.read(CHUNK)
                             if not block:
                                 break
-                            if first:
-                                r.head, first = block[:4096], False
-                            f.write(block)
-                            got += len(block)
+                            if first and not start:
+                                r.head = block[:4096]
+                            f.write(block[1:] if first and start else block)
+                            first, here = False, here + len(block)
                             self.brake.took(len(block))
-                            if resume and got >= WORTH and self.stop():
+                            if here != r.size and stop():
                                 r.error = "stopped"
                                 break
                         f.flush()
                         os.fsync(f.fileno())
-                    size = resp.headers.get("Content-Length") or ""
-                    if size.isdigit() and got != int(size) and not r.error:  # Python doesn't mind an answer that ends early
-                        r.error = f"the download broke off ({start + got} of {start + int(size)} bytes)"
+                    if r.size is not None and here != r.size and not r.error:  # Python doesn't mind an answer that ends early
+                        r.error = f"the download broke off ({max(here, start)} of {r.size} bytes)"
             except (socket.timeout, TimeoutError, ConnectionError, HTTPException, OSError) as e:
                 if getattr(e, "errno", None) in NO_ROOM:  # the disk, not the connection: another try can't help
                     raise
@@ -316,7 +321,7 @@ def page_title(head: bytes) -> str:
 
 
 def export(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path], Path]] = None,
-           want: Optional[Callable[[str], bool]] = None) -> Outcome:
+           want: Optional[Callable[[Response], bool]] = None) -> Outcome:
     """Download one Google file to dest, validate it, and say what happened.
 
     `place` takes the finished, checked file to where it belongs and returns that path; without it, that's dest.
@@ -379,7 +384,7 @@ def export(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path]
 
 
 def download(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path], Path]] = None,
-             want: Optional[Callable[[str], bool]] = None) -> Outcome:
+             want: Optional[Callable[[Response], bool]] = None, stop: Callable[[], bool] = lambda: False) -> Outcome:
     """Download an ordinary file (a PDF, a photo) that is shared by link, as it is. Works like export().
 
     A file comes with a name; every page Google answers instead, also with "200 OK", comes without one.
@@ -393,7 +398,7 @@ def download(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Pat
     try:
         while True:
             r = http.get(google.download_url(entry.gid, entry.key), {"Accept-Language": "en", **google.key_header(entry.gid, entry.key)},
-                         save_to=part, resume=True, want=want)
+                         save_to=part, resume=True, want=want, stop=stop)
             if not r.stale:
                 break
             part.unlink()  # it changed on Google Drive since: from the beginning
@@ -421,7 +426,7 @@ def download(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Pat
             later = True
             return Outcome(OK, FAILED, note=f"Google answered {r.status} without the file" + (f": {title}" if title else "")
                            + ". This can be a temporary limit on a much-downloaded file; running gdocout again later retries it.")
-        size = part.stat().st_size
+        size, later = part.stat().st_size, True  # if it can't be put in place now, the next try needn't download it again
         if place:
             dest = place(part)
         else:

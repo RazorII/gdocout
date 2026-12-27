@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import filecmp
 import json
 import os
 import re
@@ -12,11 +13,11 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Union
+from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
 from . import __version__, browser, fetch, google, inventory, report, run, shared, validate
 from .inventory import REPORT_NAME, STATE_DIR
-from .model import CONVERTED, COPIED, DONE, FAILED, LABELS, LINK, PENDING, RECHECK, SKIPPED, Entry, count
+from .model import CONVERTED, COPIED, DONE, FAILED, LABELS, LINK, NO_FORMAT, PENDING, RECHECK, SKIPPED, Entry, count
 from .pacing import OK, THROTTLE, TRANSIENT
 from .selection import Selection, parse_types, read_list
 from .state import State
@@ -275,7 +276,7 @@ def _scan(args) -> int:
 
 
 def _one_line(path: str) -> str:
-    return "".join("?" if c in "\r\n\t" else c for c in path)
+    return "".join("?" if shared.breaks(c) else c for c in path)
 
 
 def _label(status: str, n: int) -> str:
@@ -336,12 +337,15 @@ def _report(args) -> int:
     return 0
 
 
+_Like = Optional[Tuple[Optional[int], Optional[float]]]
+
+
 def read_links(source: str) -> List[str]:
     """One link per line, whatever follows it. A list of `scan --list` has a "-" for a file without one."""
     try:
         data = sys.stdin.buffer.read() if source == "-" else Path(source).expanduser().read_bytes()
         wide = data.startswith((b"\xff\xfe", b"\xfe\xff"))  # how Windows PowerShell saves what a command prints
-        lines = data.decode("utf-16" if wide else "utf-8-sig").splitlines()
+        lines = re.split(r"\r\n|\r|\n", data.decode("utf-16" if wide else "utf-8-sig"))  # only these: a name can hold others
     except OSError as e:
         raise UsageError(f"couldn't read {source}: {e.strerror}") from None
     except UnicodeDecodeError:
@@ -351,34 +355,82 @@ def read_links(source: str) -> List[str]:
 
 
 class _Taker:
-    """Decides under which name a file is saved. What this run saved itself never counts as being there from before:
-    two different files of one name both stay, whatever the choice."""
+    """Decides under which name a file is saved. Two different files of one name in one command both stay, whatever the
+    choice: what this run saved itself never counts as being there from before.
+
+    `like` is an ordinary file's size and date. By those its own copy is known among several of one name. Google makes an
+    Office file anew each time, so for those there's only the name.
+    """
 
     def __init__(self, dest: Path, name: str = "", if_exists: str = "rename"):
         self.dest, self.name, self.if_exists = dest, shared.clean(name) if name else "", if_exists
-        self.used: Set[str] = set()
+        self.used: Set[str] = set()  # the paths of this run's files
+        self.sure: Set[str] = set()  # of those, the ones that certainly hold them
+        self.failed: List[str] = []  # the format of each file that couldn't be had, "" where that isn't known
+        self.note = ""  # what there is to say about the last answer
+        self.left = dest  # the file wants() left alone
 
-    def __call__(self, name: str, fmt: str) -> Optional[Path]:
-        """The path to save to, or None when it's there already and should stay."""
-        path = self._path(name, fmt)
-        if self.if_exists == "skip" and os.path.lexists(path):
+    def __call__(self, name: str, fmt: str, came: Optional[Path] = None) -> Optional[Path]:
+        """The path to save to, or None when it's there already and should stay. `came`: an ordinary file, downloaded."""
+        st = came.stat() if came else None
+        like = (st.st_size, st.st_mtime) if st else None
+        if not self.wants(name, fmt, like):
             return None
-        self.used.add(inventory.norm(str(path)))
+        path, _ = self._find(name, fmt, like, came)
+        self._claim(path, True)
         return path
 
-    def wants(self, name: str, fmt: str) -> bool:
-        return self.if_exists != "skip" or not os.path.lexists(self._path(name, fmt))
+    def wants(self, name: str, fmt: str, like: _Like = None) -> bool:
+        self.note = ""
+        if self.if_exists != "skip":
+            return True
+        path, same = self._find(name, fmt, like)
+        if not os.path.lexists(path):
+            return True
+        self._claim(path, same)
+        self.left = path
+        self.note = ("it was there already" if same else "a file of this name was there already" if not like else
+                     "a file of this name was there already, but of another size or date: an older one, or a different file. "
+                     "'--if-exists rename' saves this one beside it")
+        return False
 
-    def _path(self, name: str, fmt: str) -> Path:
+    def _claim(self, path: Path, same: bool) -> None:
+        self.used.add(inventory.norm(str(path)))
+        if same:
+            self.sure.add(inventory.norm(str(path)))
+
+    def _find(self, name: str, fmt: str, like: _Like, came: Optional[Path] = None) -> Tuple[Path, bool]:
+        """(its path, whether its own copy is there already)"""
+        name = self.name or name
         if self.if_exists == "rename":
-            return _free_name(self.dest, self.name or name, fmt)
-        return _free_name(self.dest, self.name or name, fmt, lambda p: inventory.norm(str(p)) in self.used)
+            return _free_name(self.dest, name, fmt), False
+        there: List[Path] = []
+        free = _free_name(self.dest, name, fmt, lambda p: os.path.lexists(p) and (os.path.isdir(p) or not there.append(p)))
+        own = next((p for p in there if inventory.norm(str(p)) not in self.sure and _is_like(p, like)
+                    and (not came or filecmp.cmp(p, came, shallow=False))), None)
+        if own:
+            return own, True
+        there = [p for p in there if inventory.norm(str(p)) not in self.used]
+        if self.if_exists == "replace" and there:  # the first of them may be the copies of files that couldn't be had this time
+            lost = sum(1 for f in self.failed if not f or f == fmt.lower())
+            if lost:
+                self.note = f"saved beside {there[0].name}, which may be the copy of a link above that failed"
+            there = there[lost:]
+        return (there[0] if there else free), False
 
 
-def _there(url: str, take: _Taker, name: str, fmt: str) -> Dict[str, object]:
-    path = take._path(name, fmt)
-    take.used.add(inventory.norm(str(path)))
-    return {"url": url, "status": SKIPPED, "file": str(path), "note": "it was there already"}
+def _is_like(path: Path, like: _Like) -> bool:
+    if not like or None in like:
+        return False
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return st.st_size == like[0] and abs(st.st_mtime - like[1]) <= 2  # some disks keep only every second second
+
+
+def _there(url: str, take: _Taker) -> Dict[str, object]:
+    return {"url": url, "status": SKIPPED, "file": str(take.left), "note": take.note}
 
 
 def _link(args) -> int:
@@ -418,6 +470,9 @@ def _link(args) -> int:
             results.append(res)
             if res["status"] not in (*DONE, SKIPPED):
                 code = max(code, 1)
+                parsed = google.parse_link(url)
+                if parsed and res["status"] != NO_FORMAT:
+                    args.take.failed.append(str(res.get("format", "")) if parsed[0] else "")
     if args.json:
         print(json.dumps({"results": results}, indent=2, ensure_ascii=False))
     else:
@@ -457,15 +512,15 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
             tmp = dest / (tmp_name + ".download")
             try:
                 out = fetch.Outcome(THROTTLE, FAILED, note=SLOWED) if slowed else _patiently(
-                    lambda: fetch.export(http, e, tmp, want=lambda name: take.wants(name, fmt)))
+                    lambda: fetch.export(http, e, tmp, want=lambda r: take.wants(r.filename, fmt)))
                 if out.status == SKIPPED:
-                    out_list.append({**_there(url, take, out.filename, fmt), "kind": kind.label, "format": fmt})
+                    out_list.append({**_there(url, take), "kind": kind.label, "format": fmt})
                     continue
                 if out.status == CONVERTED:
                     final = take(out.filename or tmp_name, fmt)
                     if not final:  # it came without a name, or a file of that name appeared meanwhile
                         _remove(tmp)
-                        out_list.append({**_there(url, take, out.filename or tmp_name, fmt), "kind": kind.label, "format": fmt})
+                        out_list.append({**_there(url, take), "kind": kind.label, "format": fmt})
                         continue
                     tmp.replace(final)
             except OSError as err:
@@ -475,7 +530,7 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
                 slowed.append(True)
             if out.status == CONVERTED:
                 out_list.append({"url": url, "status": CONVERTED, "kind": kind.label, "format": fmt, "file": str(final),
-                                 "facts": out.facts, "warnings": out.warnings})
+                                 "facts": out.facts, "warnings": out.warnings, **({"note": take.note} if take.note else {})})
                 continue
             if args is not None and getattr(args, "browser", None) and out.status in ("not_shared", "download_off"):
                 got = _link_via_browser(kind, gid, key, fmt, dest, args, ids)
@@ -498,29 +553,26 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
     return refused or last
 
 
-def _ending(name: str) -> str:
-    return inventory.split_ext(name)[1][1:]
-
-
 def _ordinary_file(http: fetch.Http, url: str, gid: str, key: str, dest: Path, slowed: List[bool], take: _Taker) -> Dict[str, object]:
     tmp = dest / (gid + ".download")
 
-    def want(name: str) -> bool:
-        return take.wants(shared.clean(name), _ending(shared.clean(name)))
+    def want(r: fetch.Response) -> bool:
+        name = shared.clean(r.filename)
+        return take.wants(name, shared.ending(name)[1:], (r.size, r.modified))
 
     try:
         out = fetch.Outcome(THROTTLE, FAILED, note=SLOWED) if slowed else _patiently(
             lambda: fetch.download(http, Entry(rel=gid, kind="file", ext="", gid=gid, key=key), tmp, want=want))
         name = shared.clean(out.filename)
         if out.status == SKIPPED:
-            return _there(url, take, name, _ending(name))
+            return _there(url, take)
         if out.status == COPIED:
-            final = take(name, _ending(name))
+            final = take(name, shared.ending(name)[1:], tmp)
             if not final:
                 _remove(tmp)
-                return _there(url, take, name, _ending(name))
+                return _there(url, take)
             tmp.replace(final)
-            return {"url": url, "status": COPIED, "file": str(final)}
+            return {"url": url, "status": COPIED, "file": str(final), **({"note": take.note} if take.note else {})}
     except OSError as err:
         out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
         _remove(tmp)
@@ -606,10 +658,12 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=
     # Only the contents are copied, never the browser's note of where it came from; the download goes last.
     take = getattr(args, "take", None) or _Taker(dest)
     if not take.wants(got.name, fmt):
-        _remove(got)
-        there = _there(url, take, got.name, fmt)
-        return {k: v for k, v in there.items() if k != "url"}
-    final = take(got.name, fmt)
+        if d.guessed:  # it may be another download of the user's, and here it would be gone
+            take.note += f". The download, {got.name}, was left in {folder}"
+        else:
+            _remove(got)
+        return {k: v for k, v in _there(url, take).items() if k != "url"}
+    final, beside = take(got.name, fmt), take.note
     part = final.with_name(final.name + fetch.PARTIAL)
     try:
         shutil.copyfile(got, part)
@@ -624,7 +678,9 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=
     _remove(got)  # if that fails, it stays in the downloads folder too, which does no harm
     out: Dict[str, object] = {"status": CONVERTED, "file": str(final), "facts": check.facts, "warnings": check.warnings, "via": "browser"}
     if d.guessed:
-        out["note"] = f"took the first new file that arrived in {folder}: {got.name}"
+        out["note"] = f"took the first new file that arrived in {folder}: {got.name}" + (f"; {beside}" if beside else "")
+    elif beside:
+        out["note"] = beside
     return out
 
 

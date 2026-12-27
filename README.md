@@ -42,7 +42,7 @@ It looks into every folder inside, converts the Google files, downloads all othe
 - **Later edits don't show.** That page has no exact dates, so a second run finds new files, not edited ones. For the newest versions of everything, copy into a new folder. If somebody replaces a file with another of the same name, the new one is saved beside the earlier copy.
 - **`--browser` gets Google files only.** An ordinary file that Google refuses, because its owner turned off downloading, is listed with the reason.
 - **Ordinary files are checked against the size Google gives**, not against the original's SHA-256, which Google doesn't tell. The report has the SHA-256 of the file you received.
-- **Shortcuts in the folder are followed**, if what they lead to is shared by link as well. A file is saved under the shortcut's name, a folder with everything in it. No folder is copied twice, so shortcuts that lead back to where they came from do no harm. `gdocout scan` shows first how much that is, and `--no-shortcuts` only lists them.
+- **Shortcuts in the folder are followed**, if what they lead to is shared by link as well. A file is saved under the shortcut's name, a folder with everything in it. No folder is copied twice, so shortcuts that lead back to where they came from do no harm. One that can't be followed is listed with the reason. `gdocout scan` shows first how much that is, and `--no-shortcuts` only lists them.
 
 ## What it does with single links
 
@@ -53,7 +53,7 @@ gdocout scan "FOLDER_LINK" --list > links.txt              # the link and path o
 gdocout link --links-from links.txt --dest ~/Downloads     # the links in a text file, one per line ("-": from a pipe)
 ```
 
-If a file of the same name is there already, the new one is saved as `NAME (2)`. `--if-exists skip` leaves the old one and doesn't download, `--if-exists replace` replaces it. Two different files of one name in the same command both stay, whatever you choose.
+If a file of the same name is there already, the new one is saved as `NAME (2)`. `--if-exists skip` leaves the old one and doesn't download; for an ordinary file the answer says when size or date show that it isn't the same one. `--if-exists replace` replaces it, except after a link in the same command that failed: the old file may be that one's last copy, so the new one is saved beside it. Two different files of one name in the same command both stay, whatever you choose. A file that comes through your browser is downloaded first and goes by the name the browser gave it.
 
 ## Install
 
@@ -138,7 +138,7 @@ Google answers many errors with a web page, often with "200 OK", so a download t
 3. For Office files: every part inside passes its checksum, the parts Word, Excel or PowerPoint need are there, and the main XML parses.
 4. Facts are read out of it for the report: words and pictures in a document, sheet names, slide count, PDF pages. A valid but empty-looking file gets a warning.
 
-Files are written under a temporary name and only renamed into place after they pass, so nothing half-written ever carries a file's real name. When the download of a big ordinary file breaks off, what came so far stays as `NAME.gdocout-partial`, and gdocout goes on from there, in the same run or the next one. It does so only if Google still gives the file the same date, and starts afresh otherwise. (Google makes the Word, Excel and PowerPoint files anew for each download, so those always start from the beginning.)
+Files are written under a temporary name and only renamed into place after they pass, so nothing half-written ever carries a file's real name. When the download of a big ordinary file breaks off, what came so far stays as `NAME.gdocout-partial`, and gdocout goes on from there, in the same run or the next one. It does so only if Google still gives the file the same date, and starts afresh otherwise. (When the disk is full, the part is removed to make room.) (Google makes the Word, Excel and PowerPoint files anew for each download, so those always start from the beginning.)
 
 ## What Google's answers mean
 

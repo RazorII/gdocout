@@ -100,7 +100,7 @@ a{color:var(--acc)}details summary{cursor:pointer;color:var(--mut)}pre.cmd{white
       <div class="row small" style="margin-top:8px"><label>Most downloads at once <input type="number" id="maxw" min="1" max="16" value="8" style="width:64px"></label>
         <span class="mut">gdocout starts with 2 and works up, slowing down by itself if Google asks.</span></div>
       <div class="row small"><label>Try only <input type="number" id="limit" min="1" placeholder="all" style="width:80px"> Google files this time</label><span class="mut">(a sample, to check the files really are shared by link)</span></div>
-      <div class="row small"><label>Download at most <input type="text" id="speed" placeholder="as fast as it goes" style="width:130px"> a second</label><span class="mut">e.g. 5MB, to leave some of your connection for others. Downloads through your browser aren't slowed.</span></div>
+      <div class="row small"><label>Download at most <input type="text" id="speed" placeholder="as fast as it goes" style="min-width:0;width:150px"> a second</label><span class="mut">e.g. 5MB, to leave some of your connection for others. Downloads through your browser aren't slowed.</span></div>
       <div class="opt small"><input type="checkbox" id="shortcuts" checked><label for="shortcuts">In a folder from a link: also copy what its shortcuts lead to, if that's shared by link too</label></div>
       <div class="opt small"><input type="checkbox" id="links" checked><label for="links">Leave a small link page where a Google file couldn't be saved</label></div>
       <div class="opt small"><input type="checkbox" id="recheck"><label for="recheck">Ask Google again about files it refused last time (after an owner changed sharing)</label></div>

@@ -455,12 +455,16 @@ class _Run:
         folders = self.state.get_dict("folders")  # ID -> every path it had
         known: Dict[str, List[str]] = {gid: list(rels) for gid, rels in folders.items()}
         for e in self.state.load().values():
-            if e.gid:
-                known.setdefault(e.gid, []).append(e.rel)
-        found = look_online(self.http, self.link, say=self.o.say, cancelled=self.cancel.is_set, known=known, follow=self.o.follow,
-                            targets=self.state.get_dict("targets"))
-        self.state.set("targets", found.targets)
-        self.state.commit()
+            gid = e.gid or (e.facts.get("was") or {}).get("gid")  # a shortcut may have the name now, but the copy is still there
+            if gid:
+                known.setdefault(gid, []).append(e.rel)
+        targets = self.state.get_dict("targets")
+        try:
+            found = look_online(self.http, self.link, say=self.o.say, cancelled=self.cancel.is_set, known=known, follow=self.o.follow,
+                                targets=targets, ask_again=self.o.recheck)
+        finally:  # what is known by now needn't be asked again, also when Google wants a rest
+            self.state.set("targets", targets)
+            self.state.commit()
         if self.cancel.is_set():  # the list isn't complete, and what isn't on it would count as gone
             stop = RunError("Stopped before gdocout knew what's in the folder. Start it again to continue.")
             stop.code = EXIT_INTERRUPTED
@@ -1028,6 +1032,9 @@ class _Run:
             work.put(it)
         finished, full = threading.Event(), threading.Event()
 
+        def stop() -> bool:
+            return self.cancel.is_set() or finished.is_set()
+
         def note(*args) -> None:
             """Have the main thread save something, and wait until it has."""
             saved = threading.Event()
@@ -1042,6 +1049,8 @@ class _Run:
                     e, fmt = work.get(timeout=0.2)
                 except queue.Empty:
                     continue
+                if finished.is_set():
+                    return
                 if self.cancel.is_set():
                     self.pacer.stop()
                 started = self.pacer.acquire()
@@ -1059,7 +1068,8 @@ class _Run:
 
                 try:
                     _ready(dest)  # or a closed folder would look like a download that broke off
-                    out = (fetch.export if e.is_google else fetch.download)(self.http, target, dest, place)
+                    out = (fetch.export(self.http, target, dest, place) if e.is_google
+                           else fetch.download(self.http, target, dest, place, stop=stop))
                 except _Blocked as err:
                     out = fetch.Outcome(OK, FAILED, note=str(err))
                 except OSError as err:
@@ -1088,7 +1098,6 @@ class _Run:
                     out = fetch.Outcome(OK, FAILED, note=f"gave up after {e.attempts} tries: {out.note}")
                 results.put((e, fmt, out, seconds, placed[0] if placed else None))
 
-        self.http.stop = lambda: self.cancel.is_set() or finished.is_set()
         threads = [threading.Thread(target=worker, daemon=True) for _ in range(self.pacer.maximum)]
         for th in threads:
             th.start()
@@ -1375,10 +1384,10 @@ class _Run:
     def _sweep_partials(self, entries: Dict[str, Entry]) -> None:
         """Remove half-written files a crash left behind; finished files are never named like this. What this run can go on
         with stays."""
-        begun = {str(self.dst / e.out_rel) + fetch.PARTIAL for e in entries.values() if e.is_online and not e.is_google and e.out_rel
+        begun = {inventory.norm(e.out_rel + fetch.PARTIAL) for e in entries.values() if e.is_online and not e.is_google and e.out_rel
                  and e.status in (PENDING, SKIPPED)}
         for p in self.dst.rglob("*" + fetch.PARTIAL):
-            if str(p) not in begun:
+            if inventory.norm(p.relative_to(self.dst).as_posix()) not in begun:
                 _discard(p)
 
     def _write_links(self, entries: Dict[str, Entry]) -> None:
@@ -1651,10 +1660,9 @@ def _kept(path: Path, why: object) -> str:
 def _ready(path: Path) -> None:
     """Make the folder a file goes into, and find out whether gdocout may write there."""
     part = path.with_name(path.name + fetch.PARTIAL)
-    if fetch._begun(part)[0]:
-        if os.access(part, os.W_OK) and os.access(part.parent, os.W_OK):
-            return  # a download to go on with
-        _discard(part)
+    if fetch._begun(part)[0] and os.access(part, os.W_OK) and os.access(part.parent, os.W_OK):
+        return  # a download to go on with
+    _discard(part)  # it may be a link, and opening it would empty the file it leads to
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         open(part, "wb").close()

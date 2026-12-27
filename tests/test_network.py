@@ -44,10 +44,41 @@ def test_made_up_folder_is_not_found():
         shared.look(fetch.Http(timeout=60), ("1zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", ""))
 
 
-@pytest.mark.skipif(not os.environ.get("GDOCOUT_TEST_FOLDER"), reason="set GDOCOUT_TEST_FOLDER to the link of a small shared folder of your own")
+own_folder = pytest.mark.skipif(not os.environ.get("GDOCOUT_TEST_FOLDER"), reason="set GDOCOUT_TEST_FOLDER to the link of a small shared "
+                                "folder of your own, with an ordinary file, a shortcut to a shared file and one to a private file in it")
+
+
+@own_folder
 def test_a_shared_folder_arrives_whole(tmp_path):
     """Google can change its page of a folder any day; this is how to notice."""
     link = os.environ["GDOCOUT_TEST_FOLDER"]
     listed = shared.look(fetch.Http(timeout=60), google.folder_link(link)).inventory.entries
     s = run.copy_library(run.Options(source=link, dest=tmp_path / "Copy")).summary
     assert listed and s["files"] == len(listed) and s["finished"] and not s["counts"].get("failed")
+
+
+@own_folder
+def test_shortcuts_lead_to_their_files():
+    found = shared.look(fetch.Http(timeout=60), google.folder_link(os.environ["GDOCOUT_TEST_FOLDER"]))
+    followed = [e for e in found.inventory.entries if any(e.gid and e.gid in address for address, _ in found.targets.values())]
+    assert followed and not {e.gid for e in followed} & set(found.targets)
+    assert any("isn't shared with 'anyone with the link'" in e.note for e in found.inventory.entries)
+
+
+@own_folder
+@pytest.mark.parametrize("there", [0.5, 1])
+def test_a_broken_off_download_goes_on(tmp_path, monkeypatch, there):
+    monkeypatch.setattr(fetch, "WORTH", 1)
+    found = shared.look(fetch.Http(timeout=60), google.folder_link(os.environ["GDOCOUT_TEST_FOLDER"]))
+    e = next(e for e in found.inventory.entries if e.is_online)
+    http, asked = fetch.Http(timeout=60), []
+    assert fetch.download(http, e, tmp_path / "whole").status == "copied"
+    whole, date = (tmp_path / "whole").read_bytes(), (tmp_path / "whole").stat().st_mtime
+    part = tmp_path / ("again" + fetch.PARTIAL)
+    size = int(len(whole) * there)
+    part.write_bytes(whole[:size])
+    os.utime(part, (date, date))
+    real = http.opener.open
+    monkeypatch.setattr(http.opener, "open", lambda req, **kw: (asked.append(req.get_header("Range")), real(req, **kw))[1])
+    assert fetch.download(http, e, tmp_path / "again").status == "copied"
+    assert asked == [f"bytes={size - 1}-"] and (tmp_path / "again").read_bytes() == whole
