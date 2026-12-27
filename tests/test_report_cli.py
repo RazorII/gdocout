@@ -37,7 +37,7 @@ def test_copy_needs_a_destination(tmp_path):
 
 def test_link_command(tmp_path, fake_google, monkeypatch, capsys):
     real_http = fetch.Http
-    monkeypatch.setattr(cli.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
+    monkeypatch.setattr(cli.fetch, "Http", lambda **kw: real_http(timeout=10, rewrite=fake_google.rewrite, **kw))
     code = cli.main(["link", "https://docs.google.com/document/d/okdoc9aaaaaa/edit",
                      "https://docs.google.com/document/d/dloff9aaaaaa/edit",
                      "https://drive.google.com/open?id=oksheet9aaaa", "--dest", str(tmp_path), "--json"])
@@ -108,7 +108,7 @@ def test_the_report_says_that_something_failed(tmp_path):
 
 def test_a_file_that_could_not_be_downloaded_with_its_pdf(tmp_path, fake_google, monkeypatch, capsys):
     real_http = fetch.Http
-    monkeypatch.setattr(run.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
+    monkeypatch.setattr(run.fetch, "Http", lambda **kw: real_http(timeout=10, rewrite=fake_google.rewrite, **kw))
     stub(tmp_path / "Drive/A.gdoc", "forbid1aaaaaa")
     assert cli.main(["copy", str(tmp_path / "Drive"), "--dest", str(tmp_path / "Copy"), "--pdf", "also"]) == 1
     assert "\nFinished, but 1 file failed. Run the same command again to retry it.\n" in capsys.readouterr().out
@@ -127,7 +127,7 @@ def test_the_help_says_where_downloads_are_expected(command, capsys, monkeypatch
 def test_link_names_the_folder_it_watches(tmp_path, fake_google, monkeypatch, capsys, named):
     real_http, dl, asked = fetch.Http, tmp_path / "Downloads", []
     dl.mkdir()
-    monkeypatch.setattr(cli.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
+    monkeypatch.setattr(cli.fetch, "Http", lambda **kw: real_http(timeout=10, rewrite=fake_google.rewrite, **kw))
     monkeypatch.setattr(cli.browser, "downloads_folder", lambda name, override=None: asked.append(name) or override or dl)
     monkeypatch.setattr(cli.browser, "open_url", lambda *a, **kw: None)
     monkeypatch.setattr(cli.browser, "wait_for_download", lambda *a, **kw: cli.browser.Download(None))

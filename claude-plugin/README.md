@@ -17,7 +17,7 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
   - `docs.google.com`: Google's own download links for Docs, Sheets, Slides and Drawings, and, when Google refuses one, that file's view page once, to tell "download turned off" from "not shared".
   - `*.googleusercontent.com`: where Google serves those downloads from (it redirects there).
   - `www.google.com/maps`: the download link for Google My Maps.
-  - `drive.google.com` and `drive.usercontent.google.com`: for the link of a shared folder or an ordinary file, the list of what's in the folder and the files themselves.
+  - `drive.google.com` and `drive.usercontent.google.com`: for the link of a shared folder or an ordinary file, the list of what's in the folder, where the shortcuts in it lead, and the files themselves.
   No telemetry, no analytics, no other servers ([privacy policy](https://github.com/RazorII/gdocout/blob/main/PRIVACY.md)).
 - **It never handles a Google password, token or cookie.** Files shared "anyone with the link" are fetched without signing in. For the rest, with the user's OK, gdocout opens Google's download link in the user's own web browser (`--browser`), which downloads it with the user's own sign-in; gdocout then moves the finished file from the browser's download folder into the copy.
 - **With `--browser`, it looks at a few more things.** To know which download is the right one, it reads the address the browser noted on new files in the downloads folder, and their names. If no browser is named, it asks the system which one is the default (`osascript` on a Mac, `xdg-settings` on Linux, a system call on Windows) and where the downloads folder is. With Chrome, Edge or Brave, named or as the default, it also reads two of that browser's settings files, `Local State` and `Preferences`, and uses only the profile's name and the download folder from them. It never opens the files that hold cookies, history or passwords.
@@ -31,6 +31,7 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
 - "Save everything in this shared Drive folder: https://drive.google.com/drive/folders/…" Claude asks where to put it, shows what's in it, and copies it with its folders.
 - "My friend's whole Google Drive is in this folder. Make a copy I can open without Google." Claude asks where to put it, looks through the folder, tries a sample to check the files really are shared by link, copies everything, then summarises what needs the owner's attention and opens the report.
 - "Copy only the Google Docs and the PDFs, and give me a PDF of each Doc too." Claude sets the choices, shows what that would include, then copies.
+- "Here's a list of Google links. Save them all, but skip what I have already." Claude passes the list on and tells you what was new.
 - "I'd rather pick the options myself." Claude opens gdocout's own window in your browser, with every option and a Start button. It works without Claude too.
 - "These are all my own files, and I'm signed in to Google in Safari." Claude adds the browser route, so files that aren't shared by link come through your own browser too.
 - "Which of these Google files can't be downloaded?" Claude runs a copy and lists them by reason.

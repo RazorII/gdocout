@@ -38,6 +38,7 @@ LABELS: Dict[str, str] = {
     IGNORED: "System file, skipped",
 }
 
+NOT_FOLLOWED = "Shortcuts were left alone by choice (--no-shortcuts)."
 LINKED_FOLDER = "To copy a linked folder, run gdocout again with that folder as the source and a new destination."
 
 EXPLAIN: Dict[str, str] = {
@@ -52,7 +53,7 @@ EXPLAIN: Dict[str, str] = {
     NOT_ON_DISK: "Only a placeholder is on this computer, not the file itself. "
     "Make it available offline in Google Drive, then run gdocout again.",
     UNREADABLE: "The file couldn't be read.",
-    LINK: "It points to a file or folder kept somewhere else, and gdocout doesn't follow it. " + LINKED_FOLDER,
+    LINK: "It points to a file or folder kept somewhere else, and what's there isn't in the copy under this name. " + LINKED_FOLDER,
     FAILED: "Something went wrong; the details say what. Running gdocout again retries it.",
     PENDING: "The run stopped before this file's turn. Running gdocout again continues.",
     SOURCE_GONE: "It was in the folder during an earlier run, but isn't any more.",

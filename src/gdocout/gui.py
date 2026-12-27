@@ -13,6 +13,7 @@ equivalent command is always shown, so anything done here can also be scripted.
 
 from __future__ import annotations
 
+import argparse
 import hmac
 import json
 import os
@@ -97,6 +98,9 @@ def form_to_argv(form: Dict[str, object], command: str = "copy") -> List[str]:
         if line.strip():
             argv += ["--exclude", line.strip()]
 
+    if form.get("shortcuts") is False:
+        argv.append("--no-shortcuts")
+
     if command == "copy":
         if form.get("limit"):
             argv += ["--limit", str(int(form["limit"]))]
@@ -113,6 +117,12 @@ def form_to_argv(form: Dict[str, object], command: str = "copy") -> List[str]:
         mw = int(form.get("max_workers") or 8)
         if mw != 8:
             argv += ["--max-workers", str(max(1, min(mw, 16)))]
+        if str(form.get("speed") or "").strip():
+            try:
+                cli._speed(str(form["speed"]))
+            except argparse.ArgumentTypeError as e:
+                raise FormError(f"Speed: {e}.") from None
+            argv += ["--speed", str(form["speed"]).strip()]
     return argv
 
 
@@ -327,7 +337,7 @@ def start_job(job: Job, form: Dict[str, object]) -> Dict[str, object]:
 def scan_form(form: Dict[str, object]) -> Dict[str, object]:
     argv = form_to_argv(form, "scan")
     args = cli.build_parser().parse_args(argv)
-    s = run.scan(args.source, args.flat, cli.parse_formats(args.format, args.pdf), cli.selection_from_args(args))
+    s = run.scan(args.source, args.flat, cli.parse_formats(args.format, args.pdf), cli.selection_from_args(args), follow=not args.no_shortcuts)
     return s
 
 

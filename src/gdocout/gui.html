@@ -100,6 +100,8 @@ a{color:var(--acc)}details summary{cursor:pointer;color:var(--mut)}pre.cmd{white
       <div class="row small" style="margin-top:8px"><label>Most downloads at once <input type="number" id="maxw" min="1" max="16" value="8" style="width:64px"></label>
         <span class="mut">gdocout starts with 2 and works up, slowing down by itself if Google asks.</span></div>
       <div class="row small"><label>Try only <input type="number" id="limit" min="1" placeholder="all" style="width:80px"> Google files this time</label><span class="mut">(a sample, to check the files really are shared by link)</span></div>
+      <div class="row small"><label>Download at most <input type="text" id="speed" placeholder="as fast as it goes" style="width:130px"> a second</label><span class="mut">e.g. 5MB, to leave some of your connection for others. Downloads through your browser aren't slowed.</span></div>
+      <div class="opt small"><input type="checkbox" id="shortcuts" checked><label for="shortcuts">In a folder from a link: also copy what its shortcuts lead to, if that's shared by link too</label></div>
       <div class="opt small"><input type="checkbox" id="links" checked><label for="links">Leave a small link page where a Google file couldn't be saved</label></div>
       <div class="opt small"><input type="checkbox" id="recheck"><label for="recheck">Ask Google again about files it refused last time (after an owner changed sharing)</label></div>
     </details>
@@ -195,7 +197,7 @@ function form(){
     files_mode: document.querySelector("input[name=fmode]:checked").value,
     file_types: [...document.querySelectorAll("#typePick input[data-type]:checked")].map(c => c.dataset.type),
     file_types_other: $("typesOther").value, include:$("include").value, exclude:$("exclude").value,
-    max_workers: +$("maxw").value || 8, limit: +$("limit").value || null, links:$("links").checked, recheck:$("recheck").checked,
+    max_workers: +$("maxw").value || 8, limit: +$("limit").value || null, speed:$("speed").value, shortcuts:$("shortcuts").checked, links:$("links").checked, recheck:$("recheck").checked,
     use_browser:$("useBrowser").checked, browser:$("browser").value, downloads:$("downloads").value, fetch_placeholders:$("fetchPh").checked};
 }
 let cmdTimer;
@@ -203,8 +205,8 @@ function changed(){ $("destShow").textContent = destPath() || "…"; clearTimeou
 async function updateCmd(){ $("err").textContent = "";
   if (!$("source").value.trim() || !destPath()){ $("cmd").textContent = "Choose the folder to copy and where the copy goes."; return; }
   try { $("cmd").textContent = (await api("/api/command", form())).command; } catch(e){ $("cmd").textContent = "…"; $("err").textContent = e.message; } }
-for (const id of ["source","destParent","destName","typesOther","include","exclude","maxw","limit"]) $(id).addEventListener("input", changed);
-for (const id of ["lay_tree","lay_flat","links","recheck","useBrowser","browser","fetchPh"]) $(id).addEventListener("change", changed);
+for (const id of ["source","destParent","destName","typesOther","include","exclude","maxw","limit","speed"]) $(id).addEventListener("input", changed);
+for (const id of ["lay_tree","lay_flat","links","shortcuts","recheck","useBrowser","browser","fetchPh"]) $(id).addEventListener("change", changed);
 $("downloads").addEventListener("input", changed);
 $("useBrowser").addEventListener("change", () => $("browserRow").classList.toggle("hidden", !$("useBrowser").checked));
 $("copyCmd").onclick = () => navigator.clipboard.writeText($("cmd").textContent).then(() => { $("copyCmd").textContent = "Copied"; setTimeout(() => $("copyCmd").textContent = "Copy command", 1500); });

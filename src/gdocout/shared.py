@@ -10,6 +10,7 @@ that a file in it was edited.
 
 from __future__ import annotations
 
+import html
 import re
 import sys
 import time
@@ -20,7 +21,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import fetch, google
 from .inventory import RESERVED_ROOT, Inventory, norm, split_ext
-from .model import LINK, LINKED_FOLDER, NO_FORMAT, UNREADABLE, Entry, count
+from .model import LINK, NO_FORMAT, NOT_FOLLOWED, UNREADABLE, Entry, count
 
 PAGE = "https://drive.google.com/embeddedfolderview?id="
 MOST = 64 << 20  # bytes of one page; at about 900 a file that's some 70,000 files in one folder
@@ -31,7 +32,8 @@ TYPE_KINDS = {k: k for k in ("document", "spreadsheet", "presentation", "drawing
 STUBS = {kind: ext for ext, kind in google.STUB_EXTENSIONS.items()}
 CHANGED = ("Google's page of this folder isn't what gdocout expects, so it can't tell which files are in it. "
            "Google may have changed the page: please check for a newer gdocout.")
-SHORTCUT = "a shortcut to a file or folder kept somewhere else; not followed. "
+OPEN = "https://drive.google.com/open?id="  # leads to a file's own address, and from a shortcut to its target's
+SHORTCUT = "a shortcut to a file or folder kept somewhere else; not followed"
 
 
 class FolderError(Exception):
@@ -55,6 +57,7 @@ class Found:
     name: str
     inventory: Inventory = field(default_factory=Inventory)
     folders: Dict[str, str] = field(default_factory=dict)  # ID -> path, for the next run
+    targets: Dict[str, List[str]] = field(default_factory=dict)  # a shortcut's ID -> its target's address and name
 
 
 class _Page(HTMLParser):
@@ -122,10 +125,10 @@ def clean(name: str) -> str:
     return "_" if name in ("", ".", "..") else name
 
 
-def _get(http: fetch.Http, gid: str, key: str, wait: Callable[[float], None]) -> fetch.Response:
+def _get(http: fetch.Http, gid: str, key: str, wait: Callable[[float], None], page: str = PAGE, most: int = MOST) -> fetch.Response:
     waits = list(WAITS)
     while True:
-        r = http.get(google.with_key(PAGE + gid, key), google.key_header(gid, key), most=MOST)
+        r = http.get(google.with_key(page + gid, key), {"Accept-Language": "en", **google.key_header(gid, key)}, most=most)
         slow = fetch.throttled(r)
         if not (slow or r.error and not r.final or r.status >= 500):
             return r
@@ -138,13 +141,13 @@ def _get(http: fetch.Http, gid: str, key: str, wait: Callable[[float], None]) ->
         wait(pause if r.retry_after is None else min(60.0, r.retry_after))
 
 
-def _refusal(r: fetch.Response) -> str:
+def _refusal(r: fetch.Response, what: str = "folder") -> str:
     if r.error:
         return r.error
     if r.status in (401, 403) or "accounts.google." in r.final_url:
         return "it isn't shared with 'anyone with the link'"
     if r.status in (404, 410):
-        return "Google has no folder with this ID"
+        return f"Google has no {what} with this ID"
     if r.status != 200:
         return f"Google answered {r.status}"
     return ""
@@ -166,6 +169,20 @@ def name_of(http: fetch.Http, link: Tuple[str, str], wait: Callable[[float], Non
     if why:
         raise FolderError(f"The folder can't be opened: {why}.")
     return clean(name)
+
+
+def _target(http: fetch.Http, item: Item, wait: Callable[[float], None]) -> Tuple[str, List[str]]:
+    """(why it can't be followed, [the address of what a shortcut leads to, its name])"""
+    _, gid, key = google.parse_link(item.href) or ("", item.gid, "")
+    r = _get(http, gid, key, wait, OPEN, 1 << 16)
+    why = _refusal(r, "file")
+    if why:
+        return ("what it leads to was deleted" if r.status in (404, 410) else
+                "what it leads to isn't shared with 'anyone with the link'" if why.startswith("it isn't") else why), []
+    if not google.folder_link(r.final_url) and (google.parse_link(r.final_url) or ("", gid))[1] == gid:
+        return "it leads to something gdocout can't save", []
+    name = re.search(r'<meta property="og:title" content="([^"]*)"', r.head.decode("utf-8", "replace"))
+    return "", [r.final_url, html.unescape(name[1]) if name else ""]
 
 
 def _entry(rel: str, item: Item) -> Entry:
@@ -213,14 +230,42 @@ class _Names:
 
 def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = lambda m: None,
          wait: Callable[[float], None] = time.sleep, cancelled: Callable[[], bool] = lambda: False,
-         known: Optional[Dict[str, List[str]]] = None) -> Found:
-    """Everything in the folder and the folders inside it, as the copy engine wants it. `known`: ID -> its paths so far."""
-    found, last, names = Found(""), time.monotonic(), _Names(known or {})
+         known: Optional[Dict[str, List[str]]] = None, follow: bool = True, targets: Optional[Dict[str, List[str]]] = None) -> Found:
+    """Everything in the folder and the folders inside it, as the copy engine wants it. `known`: ID -> its paths so far.
+
+    `follow`: also what its shortcuts lead to. Folders behind them come last, so that one which is in the folder anyway
+    keeps its own place, and none is looked into twice, so that a shortcut back to where it came from ends there.
+    `targets`: what is known about shortcuts from earlier runs. Where one leads never changes.
+    """
+    found, last, names = Found("", targets=dict(targets or {})), time.monotonic(), _Names(known or {})
     inv, seen = found.inventory, {link[0]: ""}
     todo = [(link[0], link[1], "")]
-    while todo and not cancelled():
-        gid, key, folder = todo.pop(0)
+    later: List[Tuple[str, str, str]] = []  # folders behind shortcuts
+
+    def not_twice(gid: str, rel: str) -> None:
+        inv.entries.append(Entry(rel, "file", "", status=LINK, note="the same folder as " + (
+            f"{seen[gid]}, where its files are" if seen[gid] else "the one being copied") + "; not copied twice"))
+
+    def report() -> None:
+        nonlocal last
+        if inv.entries and time.monotonic() - last > 5:
+            say(f"found {count(len(inv.entries), 'file')} so far, {count(len(todo) + len(later), 'folder')} still to look into")
+            last = time.monotonic()
+
+    while (todo or later) and not cancelled():
+        linked = not todo
+        gid, key, folder = (later if linked else todo).pop(0)
+        if linked and gid in seen:
+            not_twice(gid, folder)
+            continue
         why, title, items = _page(http, gid, key, wait)
+        if linked and why:
+            inv.entries.append(Entry(folder, "file", "", status=LINK, note=f"{SHORTCUT}: the folder can't be opened ({why})"))
+            continue
+        if linked:
+            seen[gid] = folder
+            inv.dirs.append(folder)
+            found.folders[gid] = folder
         if not folder:
             if why:
                 raise FolderError(f"The folder can't be opened: {why}.")
@@ -230,10 +275,31 @@ def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = l
         parent = folder + "/" if folder else ""
         there = []  # (item, its ID, the folder it is, its entry otherwise, its name, the ending gdocout adds)
         for item in sorted(items, key=lambda i: (i.name, i.gid)):
+            if cancelled():
+                break
+            report()
             name, inside = clean(item.name), google.folder_link(item.href)
-            if item.shortcut or item.type == GOOGLE_TYPE + "shortcut":
-                there.append((item, "", None, Entry("", "file", "", status=LINK, note=SHORTCUT + LINKED_FOLDER), name, ""))
-            elif inside:
+            if item.type == GOOGLE_TYPE + "shortcut":
+                item.shortcut = True
+            if item.shortcut and not follow:
+                there.append((item, "", None, Entry("", "file", "", status=LINK, note=f"{SHORTCUT}. {NOT_FOLLOWED}"), name, ""))
+                continue
+            to = google.parse_link(item.href)
+            if item.shortcut and not inside and to and (to[0] or to[1] != item.gid):
+                item.type = ""  # the link is the target's already, as it always is for a folder
+            elif item.shortcut and not inside:
+                if item.gid not in found.targets:
+                    why, target = _target(http, item, wait)
+                    if why:
+                        there.append((item, "", None, Entry("", "file", "", status=LINK, note=f"{SHORTCUT}: {why}"), name, ""))
+                        continue
+                    found.targets[item.gid] = target
+                item.href, real = found.targets[item.gid]
+                item.type, inside = "", google.folder_link(item.href)
+                end = split_ext(clean(real))[1]
+                if not inside and not google.parse_link(item.href)[0] and not split_ext(name)[1]:
+                    name += end  # Drive lets a shortcut have any name, also one that doesn't say what it is
+            if inside:
                 there.append((item, inside[0], inside, None, name, ""))
             elif item.type == GOOGLE_TYPE + "folder":  # one with a link that can't be read; what's in it would be missing
                 raise FolderError(CHANGED)
@@ -246,15 +312,13 @@ def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = l
             if e:
                 e.rel = rel
                 inv.entries.append(e)
+            elif item.shortcut:
+                later.append((*inside, rel))
             elif gid in seen:
-                inv.entries.append(Entry(rel, "file", "", status=LINK, note="the same folder as "
-                                         + (f"{seen[gid]}, where its files are" if seen[gid] else "the one being copied") + "; not copied twice"))
+                not_twice(gid, rel)
             else:
                 seen[gid] = rel
                 inv.dirs.append(rel)
                 found.folders[gid] = rel
                 todo.append((*inside, rel))
-        if time.monotonic() - last > 5:
-            say(f"found {count(len(inv.entries), 'file')} so far, {count(len(todo), 'folder')} still to look into")
-            last = time.monotonic()
     return found

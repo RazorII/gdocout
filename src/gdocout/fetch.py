@@ -28,6 +28,7 @@ import socket
 import ssl
 import stat
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -35,16 +36,17 @@ from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
 from . import __version__, google, validate
-from .model import CONVERTED, COPIED, DOWNLOAD_OFF, FAILED, NOT_FOUND, NOT_SHARED, Entry
+from .model import CONVERTED, COPIED, DOWNLOAD_OFF, FAILED, NOT_FOUND, NOT_SHARED, SKIPPED, Entry
 from .pacing import OK, THROTTLE, TRANSIENT
 
 USER_AGENT = f"gdocout/{__version__} (+https://github.com/RazorII/gdocout)"
 PARTIAL = ".gdocout-partial"
 CHUNK = 1 << 16
+WORTH = 1 << 20  # a part of a download is kept to go on from later if it has at least this many bytes
 NO_ROOM = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))  # a full disk, or a quota that's used up
 APPLE_CERTIFICATES = "/etc/ssl/cert.pem"  # every Mac has this list
 NO_CERTIFICATES = (
@@ -64,6 +66,8 @@ class Response:
     modified: Optional[float] = None  # from Last-Modified
     error: str = ""  # network failure, when there's no HTTP answer at all
     final: bool = False  # that failure is a certificate problem: trying again can't help
+    stale: bool = False  # what was there to go on from isn't a part of this file (any more)
+    unwanted: bool = False  # the caller didn't want a file of that name, so it wasn't downloaded
 
 
 @dataclass
@@ -76,6 +80,7 @@ class Outcome:
     warnings: List[str] = field(default_factory=list)
     out_size: Optional[int] = None
     filename: str = ""
+    grew: bool = False  # a try that broke off, but got further than the one before
 
 
 def _holds_certificates(ctx: ssl.SSLContext) -> bool:
@@ -124,17 +129,40 @@ class NoRedirectToSorry(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _Brake:
+    """Keeps all downloads together under so many bytes a second."""
+
+    def __init__(self, speed: Optional[float]):
+        self.speed, self.free, self.lock = speed, 0.0, threading.Lock()
+
+    def took(self, size: int) -> None:
+        if not self.speed:
+            return
+        with self.lock:
+            now = time.monotonic()
+            self.free = max(self.free, now - 1) + size / self.speed  # a second it had to wait for data can be made up for
+            pause = self.free - now
+        if pause > 0:
+            time.sleep(pause)
+
+
 class Http:
-    def __init__(self, timeout: float = 120, rewrite: Optional[Callable[[str], str]] = None):
+    def __init__(self, timeout: float = 120, rewrite: Optional[Callable[[str], str]] = None, speed: Optional[float] = None):
         self.timeout = timeout
+        self.brake = _Brake(speed)
+        self.stop: Callable[[], bool] = lambda: False  # asked while a big ordinary file comes in: it can be continued later
         self.rewrite = rewrite or (lambda u: u)
         # No HTTPCookieProcessor: nothing is remembered between requests.
         self.tls = _tls_context()
         self.opener = urllib.request.build_opener(NoRedirectToSorry(), urllib.request.HTTPSHandler(context=self.tls))
 
     def get(self, url: str, headers: Optional[Dict[str, str]] = None, save_to: Optional[Path] = None,
-            most: int = 4096) -> Response:
-        req = urllib.request.Request(self.rewrite(url), headers={"User-Agent": USER_AGENT, **(headers or {})})
+            most: int = 4096, resume: bool = False, want: Optional[Callable[[str], bool]] = None) -> Response:
+        """`resume`: go on from what's in `save_to`, and leave there what came if it breaks off.
+        `want` is asked with the file's name, before its content is downloaded."""
+        start, since = _begun(save_to) if resume and save_to else (0, 0.0)
+        req = urllib.request.Request(self.rewrite(url), headers={
+            "User-Agent": USER_AGENT, **(headers or {}), **({"Range": f"bytes={start}-"} if start else {})})
         r = Response()
         try:
             resp = self.opener.open(req, timeout=self.timeout)
@@ -142,6 +170,7 @@ class Http:
             r.status, r.final_url = e.code, e.geturl() or url
             r.content_type = (e.headers or {}).get("Content-Type", "") if e.headers else ""
             r.retry_after = _retry_after(e.headers.get("Retry-After") if e.headers else None)
+            r.stale = bool(start) and e.code == 416
             try:
                 r.head = e.read(4096)
             except Exception:
@@ -161,12 +190,23 @@ class Http:
             r.content_type = resp.headers.get("Content-Type", "")
             r.filename = _filename(resp.headers.get("Content-Disposition", ""))
             r.modified = _date(resp.headers.get("Last-Modified"))
+            if want and r.status in (200, 206) and r.filename and not want(r.filename):
+                r.unwanted = True
+                return r
+            page = False
+            if start:
+                same = r.modified is not None and abs(r.modified - since) <= 2  # some disks keep only every second second
+                on = resp.headers.get("Content-Range", "").startswith(f"bytes {start}-")
+                r.stale = r.status == 206 and not (same and on) or r.status == 200 and bool(r.filename)
+                if r.stale:
+                    return r
+                page = r.status != 206  # not the file: what's there stays as it is
             try:
-                if save_to is None:
+                if save_to is None or page:
                     r.head = resp.read(most)
                 else:
-                    with open(save_to, "wb") as f:
-                        first, got = True, 0
+                    with open(save_to, "ab" if start else "wb") as f:
+                        first, got = not start, 0
                         while True:
                             block = resp.read(CHUNK)
                             if not block:
@@ -175,16 +215,40 @@ class Http:
                                 r.head, first = block[:4096], False
                             f.write(block)
                             got += len(block)
+                            self.brake.took(len(block))
+                            if resume and got >= WORTH and self.stop():
+                                r.error = "stopped"
+                                break
                         f.flush()
                         os.fsync(f.fileno())
                     size = resp.headers.get("Content-Length") or ""
-                    if size.isdigit() and got != int(size):  # Python doesn't mind an answer that ends early
-                        r.error = f"the download broke off ({got} of {size} bytes)"
+                    if size.isdigit() and got != int(size) and not r.error:  # Python doesn't mind an answer that ends early
+                        r.error = f"the download broke off ({start + got} of {start + int(size)} bytes)"
             except (socket.timeout, TimeoutError, ConnectionError, HTTPException, OSError) as e:
                 if getattr(e, "errno", None) in NO_ROOM:  # the disk, not the connection: another try can't help
                     raise
                 r.error = f"the download broke off ({str(e)[:120]})"
+            finally:
+                if resume and save_to and r.modified and not page:  # the mark by which a later try knows its part
+                    _set_date(save_to, r.modified)
         return r
+
+
+def _begun(part: Path) -> Tuple[int, float]:
+    """How much of a download is there already, and the date Google gave that file. Only a plain file counts: through a
+    link, a download would go on in a file somewhere else."""
+    try:
+        st = os.lstat(part)
+    except OSError:
+        return 0, 0.0
+    return (st.st_size, st.st_mtime) if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 else (0, 0.0)
+
+
+def _set_date(path: Path, date: float) -> None:
+    try:
+        os.utime(path, (date, date))
+    except OSError:
+        pass
 
 
 def unhide(path: Path) -> None:
@@ -251,7 +315,8 @@ def page_title(head: bytes) -> str:
     return " ".join(html.unescape(m.group(1).decode("utf-8", "replace")).split())[:120]
 
 
-def export(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path], Path]] = None) -> Outcome:
+def export(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path], Path]] = None,
+           want: Optional[Callable[[str], bool]] = None) -> Outcome:
     """Download one Google file to dest, validate it, and say what happened.
 
     `place` takes the finished, checked file to where it belongs and returns that path; without it, that's dest.
@@ -262,7 +327,9 @@ def export(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path]
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + PARTIAL)
     try:
-        r = http.get(url, headers, save_to=part)
+        r = http.get(url, headers, save_to=part, want=want)
+        if r.unwanted:
+            return Outcome(OK, SKIPPED, filename=r.filename)
         if r.error:
             return _network_failure(r)
         if throttled(r):
@@ -311,19 +378,34 @@ def export(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path]
                 pass
 
 
-def download(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path], Path]] = None) -> Outcome:
+def download(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path], Path]] = None,
+             want: Optional[Callable[[str], bool]] = None) -> Outcome:
     """Download an ordinary file (a PDF, a photo) that is shared by link, as it is. Works like export().
 
     A file comes with a name; every page Google answers instead, also with "200 OK", comes without one.
+    What came before a download broke off stays beside `dest`, and the next call goes on from there.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + PARTIAL)
+    later, before = False, _begun(part)[0]
+    if not before and os.path.lexists(part):
+        os.unlink(part)
     try:
-        r = http.get(google.download_url(entry.gid, entry.key), {"Accept-Language": "en", **google.key_header(entry.gid, entry.key)},
-                     save_to=part)
+        while True:
+            r = http.get(google.download_url(entry.gid, entry.key), {"Accept-Language": "en", **google.key_header(entry.gid, entry.key)},
+                         save_to=part, resume=True, want=want)
+            if not r.stale:
+                break
+            part.unlink()  # it changed on Google Drive since: from the beginning
+        if r.unwanted:
+            return Outcome(OK, SKIPPED, filename=r.filename)
+        later = bool(r.error) or r.status == 429 or r.status >= 500 or r.status == 403
         if r.error:
-            return _network_failure(r)
+            out = _network_failure(r)
+            out.grew = _begun(part)[0] >= before + WORTH
+            return out
         if throttled(r):
+            later = True
             return Outcome(THROTTLE, retry_after=r.retry_after)
         if r.status >= 500:
             return Outcome(TRANSIENT, note=f"Google answered {r.status}")
@@ -335,27 +417,26 @@ def download(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Pat
         if r.status == 200 and not r.filename and "can't download" in title.lower().replace("\u2019", "'"):
             return Outcome(OK, DOWNLOAD_OFF, note="Google doesn't let it be downloaded: its owner turned that off, or the link "
                            "is to a shortcut.")
-        if r.status != 200 or not r.filename:
+        if r.status not in (200, 206) or not r.filename:
+            later = True
             return Outcome(OK, FAILED, note=f"Google answered {r.status} without the file" + (f": {title}" if title else "")
                            + ". This can be a temporary limit on a much-downloaded file; running gdocout again later retries it.")
         size = part.stat().st_size
-        if r.modified:
-            try:
-                os.utime(part, (r.modified, r.modified))
-            except OSError:
-                pass
         if place:
             dest = place(part)
         else:
             os.replace(part, dest)
         unhide(dest)
         return Outcome(OK, COPIED, out_size=size, filename=r.filename)
+    except KeyboardInterrupt:
+        later = True
+        raise
     finally:
-        if part.exists():
-            try:
+        try:
+            if not later or part.stat().st_size < WORTH:
                 part.unlink()
-            except OSError:
-                pass
+        except OSError:
+            pass
 
 
 def _network_failure(r: Response) -> Outcome:

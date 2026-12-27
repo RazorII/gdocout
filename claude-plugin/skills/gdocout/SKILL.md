@@ -26,7 +26,7 @@ Use whichever works for everything below. This plugin doesn't install gdocout. I
 gdocout link URL [URL ...] --dest FOLDER [--format pdf] --json
 ```
 
-Docs become .docx, Sheets .xlsx, Slides .pptx unless `--format` says otherwise (`pdf`, `odt`, `md`, `epub` for Docs; `pdf`, `ods` for Sheets; `pdf`, `odp` for Slides). The link of an ordinary file (a PDF, a photo) saves that file as it is. Ask where to save if the user hasn't said. Report each result's `status` in plain words (section 5).
+Docs become .docx, Sheets .xlsx, Slides .pptx unless `--format` says otherwise (`pdf`, `odt`, `md`, `epub` for Docs; `pdf`, `ods` for Sheets; `pdf`, `odp` for Slides). The link of an ordinary file (a PDF, a photo) saves that file as it is. More options: `--name NAME` for one link; `--links-from FILE` for a list, one link per line (`-` reads it from standard input); `--if-exists skip|replace` when a file of that name is there already (the default saves "NAME (2)"; use `replace` only when the user asked for it, because the old file is gone then); `--speed 5MB` to leave some of the connection free. Ask where to save if the user hasn't said. Report each result's `status` in plain words (section 5).
 
 ## 2b. The link of a whole shared folder
 
@@ -34,7 +34,8 @@ A link like `https://drive.google.com/drive/folders/…` works everywhere below 
 
 - The folder must be shared "anyone with the link". If it isn't, gdocout can't see what's in it, also not with `--browser`. Tell the user the owner has to share it, or to use Google Drive for desktop.
 - `scan` asks Google for the list and can't give sizes. `to_download` counts the ordinary files.
-- Shortcuts in the folder are listed (`link`), not followed. Say so.
+- Shortcuts in the folder are followed: a file comes under the shortcut's name, a folder with everything in it, each folder once. That can be much more than the folder itself seems to hold, so tell the user the numbers from `scan` first. `--no-shortcuts` only lists them. Those in `link` weren't followed; the `note` in `scan --list --json` and the report say why.
+- `gdocout scan "LINK" --list` prints one line per file, its link and its path, without downloading. Use it when the user wants only some of the files: keep the lines they want in a file and pass it to `gdocout link --links-from`.
 - Running it again continues, or adds new files. It can't see that a file was edited since. If the user wants the newest versions, use a new destination.
 - "Google's page of this folder isn't what gdocout expects": Google changed the page. Nothing was copied in that run. Tell the user, and don't look for the files another way.
 
@@ -99,7 +100,7 @@ Summarise from the JSON. **Never list every file.** The report is the place for 
   - `not_shared`: not shared with "anyone with the link". The owner has to share it that way.
   - `not_found`: deleted, or a wrong shortcut.
   - `no_offline_format`: Google Forms and other types with no download. The copy holds a small link page in their place.
-  - `link`: a shortcut the user added in Google Drive ("Add shortcut to Drive"), to a file or a folder kept somewhere else. gdocout doesn't follow it, so what it points to is **not** in the copy. Say so. If it has a `hint`, at least one is a folder: offer to copy it with its own run, that folder as SOURCE and a new destination. To take one off the list, pass `--exclude` with its name.
+  - `link`: a shortcut the user added in Google Drive ("Add shortcut to Drive"), to a file or a folder kept somewhere else. In a folder on the computer, gdocout doesn't follow it; in a shared folder's link, it does unless what it leads to isn't shared or is in the copy already. Either way, there's nothing under this name in the copy. Say so. If it has a `hint`, at least one is a folder: offer to copy it with its own run, that folder as SOURCE and a new destination. To take one off the list, pass `--exclude` with its name.
   - `not_on_disk`, `unreadable`, `failed` (retried next run), `pending` (not done yet, the next run continues).
   - `edited_copies`: files in the copy that the user changed or put there themselves. They were left alone, and the new version was saved beside each.
 - `renamed` and `with_warnings` counts, if not zero.
@@ -121,11 +122,11 @@ After an owner changes sharing, run the full copy from 3c again with `--recheck`
 
 ## 4. How the files are checked
 
-If the user asks whether the converted files can be trusted: every download must be the right kind of file (Office files are ZIP archives whose every part passes its checksum, with the parts Word, Excel or PowerPoint needs, and well-formed XML); a web page or an empty answer is never kept. The report shows what was read from each file (words and pictures in a document, sheet names, slide count). Ordinary files are copied and their SHA-256 compared with the original. Nothing is half-written: files are written under a temporary name and renamed only once they pass.
+If the user asks whether the converted files can be trusted: every download must be the right kind of file (Office files are ZIP archives whose every part passes its checksum, with the parts Word, Excel or PowerPoint needs, and well-formed XML); a web page or an empty answer is never kept. The report shows what was read from each file (words and pictures in a document, sheet names, slide count). Ordinary files are copied and their SHA-256 compared with the original. Nothing half-written carries a file's real name: files are written under a temporary name and renamed only once they pass. A big ordinary file from a link whose download broke off stays as `NAME.gdocout-partial`, and the same command goes on from there; don't delete it.
 
 ## 5. Status words
 
-`converted`, `copied`, `download_off` ("download turned off"), `not_shared` ("not shared by link"), `not_found`, `no_offline_format`, `not_on_disk` ("not on this computer"), `unreadable`, `failed`, `pending` ("not done yet"), `ignored` (system files such as .DS_Store), `source_gone`.
+`converted`, `copied`, `download_off` ("download turned off"), `not_shared` ("not shared by link"), `not_found`, `no_offline_format`, `not_on_disk` ("not on this computer"), `unreadable`, `failed`, `pending` ("not done yet"), `ignored` (system files such as .DS_Store), `source_gone`, `skipped` ("left out by your choice"; from `link --if-exists skip`: "it was there already").
 
 ## Don't
 

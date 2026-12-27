@@ -16,7 +16,7 @@ ADDRESS_KEY = "only-in-the-address"
 def link(tmp_path, fake_google, monkeypatch, capsys):
     """Runs `gdocout link` against the fake Google; pauses are written down in link.pauses, not waited for."""
     real_http = fetch.Http
-    monkeypatch.setattr(cli.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
+    monkeypatch.setattr(cli.fetch, "Http", lambda **kw: real_http(timeout=10, rewrite=fake_google.rewrite, **kw))
 
     def run_link(*ids, args=(), code=None):
         got = cli.main(["link", *[DOC.format(i) for i in ids], "--dest", str(tmp_path / "Saved"), "--json", *args])

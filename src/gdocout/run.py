@@ -116,6 +116,8 @@ class Options:
     browser_timeout: float = 60.0  # seconds to wait for each browser download
     opener: Optional[Callable[[str, bool], None]] = None  # opens a URL in the browser; tests replace it
     retries: int = 3
+    speed: Optional[float] = None  # bytes a second, for all downloads together; the browser's aren't slowed
+    follow: bool = True  # in a shared folder: also what its shortcuts lead to
     retry_wait: float = 1.0  # scales the jittered wait before retrying a network error; tests use 0
     http: Optional[fetch.Http] = None
     pacer: Optional[Pacer] = None
@@ -231,11 +233,12 @@ def _apply_selection(entries, sel: Selection) -> None:
 
 
 def scan(source: Union[Path, str], flat: bool = False, formats: Optional[Dict[str, List[str]]] = None,
-         selection: Optional[Selection] = None, http: Optional[fetch.Http] = None) -> Dict[str, object]:
+         selection: Optional[Selection] = None, http: Optional[fetch.Http] = None, follow: bool = True, files: bool = False) -> Dict[str, object]:
+    """What a copy would do. `files`: with a list of every file in it."""
     link = _as_link(source)
     if link:
         src: object = google.folder_url(link[0])
-        found = look_online(http or fetch.Http(), link, say=lambda m: print(m, file=sys.stderr, flush=True))
+        found = look_online(http or fetch.Http(), link, say=lambda m: print(m, file=sys.stderr, flush=True), follow=follow)
         inv, name = found.inventory, found.name
     else:
         name = ""
@@ -272,7 +275,19 @@ def scan(source: Union[Path, str], flat: bool = False, formats: Optional[Dict[st
         labels={k: LABELS[k] for k in s["by_status"]},
         census=what_is_there,
     )
+    if files:
+        s["list"] = [{"path": e.rel, "link": _address(e), "type": e.kind if e.is_google else "file", "status": e.status, "note": e.note}
+                     for e in sorted(inv.entries, key=lambda e: e.rel)]
     return s
+
+
+def _address(e: Entry) -> str:
+    """The link to one file, as `gdocout link` takes it; empty for a file that's only on this computer."""
+    if not e.gid:
+        return ""
+    if e.is_google:
+        return google.view_url(google.KINDS[e.kind], e.gid, e.key) or google.open_url(e.gid, e.key)
+    return google.with_key(f"https://drive.google.com/file/d/{e.gid}/view", e.key)
 
 
 def _as_link(source: Union[Path, str]) -> Optional[Tuple[str, str]]:
@@ -331,7 +346,7 @@ class _Run:
     def __init__(self, opts: Options, src: Union[Path, str], dst: Path, state: State, link: Optional[Tuple[str, str]] = None):
         self.o, self.src, self.dst, self.state = opts, src, dst, state
         self.link = link  # (ID, resource key) of a shared folder; `src` is then its address, not a path
-        self.http = opts.http or fetch.Http()
+        self.http = opts.http or fetch.Http(speed=opts.speed)
         self.pacer = opts.pacer or Pacer(start=opts.start_workers, maximum=opts.max_workers)
         self.cancel = opts.cancel or threading.Event()
         self.counts: Counter = Counter()
@@ -371,8 +386,8 @@ class _Run:
         o = self.o
         o.say(f"gdocout {__version__}: looking through {self.src} …")
         self._progress(stage="looking")
-        self._sweep_partials()
         entries = self._inventory()
+        self._sweep_partials(entries)
         self._mirror_folders()
         code = EXIT_OK
         try:
@@ -442,7 +457,10 @@ class _Run:
         for e in self.state.load().values():
             if e.gid:
                 known.setdefault(e.gid, []).append(e.rel)
-        found = look_online(self.http, self.link, say=self.o.say, cancelled=self.cancel.is_set, known=known)
+        found = look_online(self.http, self.link, say=self.o.say, cancelled=self.cancel.is_set, known=known, follow=self.o.follow,
+                            targets=self.state.get_dict("targets"))
+        self.state.set("targets", found.targets)
+        self.state.commit()
         if self.cancel.is_set():  # the list isn't complete, and what isn't on it would count as gone
             stop = RunError("Stopped before gdocout knew what's in the folder. Start it again to continue.")
             stop.code = EXIT_INTERRUPTED
@@ -1058,8 +1076,11 @@ class _Run:
                 if out.signal == THROTTLE:
                     work.put((e, fmt))
                     continue
+                if out.signal == TRANSIENT and (self.cancel.is_set() or finished.is_set()):
+                    work.put((e, fmt))
+                    return
                 if out.signal == TRANSIENT:
-                    e.attempts += 1
+                    e.attempts += 0 if out.grew else 1
                     if e.attempts < self.o.retries:
                         time.sleep(self.o.retry_wait * random.uniform(1, min(30, 2 ** (e.attempts + 1))))
                         work.put((e, fmt))
@@ -1067,6 +1088,7 @@ class _Run:
                     out = fetch.Outcome(OK, FAILED, note=f"gave up after {e.attempts} tries: {out.note}")
                 results.put((e, fmt, out, seconds, placed[0] if placed else None))
 
+        self.http.stop = lambda: self.cancel.is_set() or finished.is_set()
         threads = [threading.Thread(target=worker, daemon=True) for _ in range(self.pacer.maximum)]
         for th in threads:
             th.start()
@@ -1350,10 +1372,14 @@ class _Run:
         note = f" The title has no letters or digits to compare, so gdocout took the only new file: {got.name}." if d.guessed else ""
         return _Fetched(note, check, size, placed)
 
-    def _sweep_partials(self) -> None:
-        """Remove half-written files a crash left behind; finished files are never named like this."""
+    def _sweep_partials(self, entries: Dict[str, Entry]) -> None:
+        """Remove half-written files a crash left behind; finished files are never named like this. What this run can go on
+        with stays."""
+        begun = {str(self.dst / e.out_rel) + fetch.PARTIAL for e in entries.values() if e.is_online and not e.is_google and e.out_rel
+                 and e.status in (PENDING, SKIPPED)}
         for p in self.dst.rglob("*" + fetch.PARTIAL):
-            _discard(p)
+            if str(p) not in begun:
+                _discard(p)
 
     def _write_links(self, entries: Dict[str, Entry]) -> None:
         """Leave a small page, where the copy would have been, for each Google file that couldn't be saved.
@@ -1625,6 +1651,10 @@ def _kept(path: Path, why: object) -> str:
 def _ready(path: Path) -> None:
     """Make the folder a file goes into, and find out whether gdocout may write there."""
     part = path.with_name(path.name + fetch.PARTIAL)
+    if fetch._begun(part)[0]:
+        if os.access(part, os.W_OK) and os.access(part.parent, os.W_OK):
+            return  # a download to go on with
+        _discard(part)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         open(part, "wb").close()

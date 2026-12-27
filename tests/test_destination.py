@@ -642,7 +642,7 @@ def test_a_disk_that_fills_up_during_a_download(lib, fake_google, monkeypatch, c
             s = lib.run()
             assert s["counts"] == {"pending": more + 1} and s["stopped"] == FULL and lib.res.code == run.EXIT_FAILED
         else:
-            mp.setattr(cli.fetch, "Http", lambda: real_http(timeout=10, rewrite=fake_google.rewrite))
+            mp.setattr(cli.fetch, "Http", lambda **kw: real_http(timeout=10, rewrite=fake_google.rewrite, **kw))
             assert cli.main(["link", f"https://docs.google.com/document/d/{lib.gid}/edit", "--dest", str(lib.dest.resolve()), "--json"]) == 1
             assert json.loads(capsys.readouterr().out)["results"][0]["note"] == "couldn't save it (No space left on device)"
     asked = len([h for h in fake_google.hits if "export" in h])

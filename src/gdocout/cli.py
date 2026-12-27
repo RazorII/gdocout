@@ -5,16 +5,18 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
 import time
+from collections import Counter
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Union
+from typing import Callable, Dict, List, Optional, Set, Union
 
 from . import __version__, browser, fetch, google, inventory, report, run, shared, validate
 from .inventory import REPORT_NAME, STATE_DIR
-from .model import CONVERTED, COPIED, DONE, FAILED, LABELS, LINK, RECHECK, Entry, count
+from .model import CONVERTED, COPIED, DONE, FAILED, LABELS, LINK, PENDING, RECHECK, SKIPPED, Entry, count
 from .pacing import OK, THROTTLE, TRANSIENT
 from .selection import Selection, parse_types, read_list
 from .state import State
@@ -50,6 +52,18 @@ def add_choice_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--files-from", type=Path, metavar="LIST", help="only the paths in this file, one per line, relative to the source; a folder takes everything in it")
     p.add_argument("--no-copy", "--google-only", dest="no_copy", action="store_true", help="don't copy ordinary files this run")
     p.add_argument("--no-convert", action="store_true", help="don't download Google files this run")
+    p.add_argument("--no-shortcuts", action="store_true", help=NO_SHORTCUTS_HELP)
+
+
+NO_SHORTCUTS_HELP = "with the link of a shared folder: only list the shortcuts in it, instead of copying what they lead to"
+SPEED_HELP = "download at most this much a second, all downloads together, e.g. 5MB or 500KB (downloads through your browser aren't slowed)"
+
+
+def _speed(text: str) -> float:
+    m = re.fullmatch(r"(?i)\s*(\d+(?:\.\d+)?)\s*([KMG])i?B?(?:/s)?\s*", text)
+    if not m or not float(m[1]):
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a speed; say it like 5MB or 500KB")
+    return float(m[1]) * 1024 ** (1 + "KMG".index(m[2].upper()))
 
 
 def _source(text: str) -> Union[Path, str]:
@@ -70,6 +84,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("scan", help="look through a folder and say what a copy would do (writes nothing)")
     s.add_argument("source", type=_source, help="the folder, or the link of a Google Drive folder shared 'anyone with the link'")
     add_choice_options(s)
+    s.add_argument("--list", action="store_true", help="print one line for each file the copy would take: its link, a tab and its path "
+                   "('gdocout link --links-from' reads such a list). With --json: every file, also those it wouldn't take, and why")
     s.add_argument("--json", action="store_true")
 
     c = sub.add_parser("copy", help="copy a folder, converting every Google file it can; resumable")
@@ -84,6 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave; otherwise your system's downloads folder)")
     c.add_argument("--account", metavar="EMAIL", default="", help="with --browser and the link of a shared folder: the Google account in the browser that can open the files")
     c.add_argument("--max-workers", type=int, default=8, metavar="N", help="most downloads at once (default 8; gdocout starts lower and works up)")
+    c.add_argument("--speed", type=_speed, metavar="SPEED", help=SPEED_HELP)
     c.add_argument("--json", action="store_true", help="print the summary as JSON")
 
     r = sub.add_parser("report", help="rebuild the HTML report of an earlier copy")
@@ -91,8 +108,16 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--json", action="store_true")
 
     ln = sub.add_parser("link", help="download Google Drive links as files: a Doc, Sheet or Slides file, any other file, or a whole folder")
-    ln.add_argument("urls", nargs="+")
+    ln.add_argument("urls", nargs="*", metavar="LINK")
+    ln.add_argument("--links-from", metavar="LIST", help="also the links in this text file, one per line ('-' reads them from standard input). "
+                    "What follows a link on its line is ignored, and so are lines starting with #")
     ln.add_argument("--dest", type=Path, required=True, help="folder to save into")
+    ln.add_argument("--name", default="", help="save it under this name; for one link. Without the right ending, that's added")
+    ln.add_argument("--if-exists", choices=["rename", "skip", "replace"], default="rename",
+                    help="when a file of that name is there from before: save as 'NAME (2)' (the default), don't download, or replace it. "
+                    "A whole folder always goes on in its own folder")
+    ln.add_argument("--speed", type=_speed, metavar="SPEED", help=SPEED_HELP)
+    ln.add_argument("--no-shortcuts", action="store_true", help=NO_SHORTCUTS_HELP)
     ln.add_argument("--format", action="append", default=[], metavar="FMT[,FMT] or KIND=FMT[,FMT]", help="e.g. pdf, docx,pdf or document=pdf")
     ln.add_argument("--pdf", choices=["also", "only"], help="also save a PDF, or only a PDF")
     ln.add_argument("--browser", nargs="?", const="default", choices=["default", *browser.BROWSERS], help="for files that aren't shared by link: download them through your web browser, signed in to Google with an account that can open them (recommended: the account Google Drive uses). Optionally name the browser")
@@ -210,14 +235,23 @@ def options_from_args(args) -> run.Options:
         formats=parse_formats(args.format, args.pdf), selection=selection_from_args(args),
         limit=args.limit, recheck=args.recheck, links=not args.no_links,
         fetch_placeholders=args.fetch_placeholders, browser=args.browser, downloads=args.downloads, account=args.account,
-        max_workers=max(1, min(args.max_workers, 16)),
+        max_workers=max(1, min(args.max_workers, 16)), speed=args.speed, follow=not args.no_shortcuts,
     )
 
 
 def _scan(args) -> int:
-    s = run.scan(args.source, args.flat, parse_formats(args.format, args.pdf), selection_from_args(args))
+    s = run.scan(args.source, args.flat, parse_formats(args.format, args.pdf), selection_from_args(args),
+                 follow=not args.no_shortcuts, files=args.list)
     if args.json:
         print(json.dumps(s, indent=2, ensure_ascii=False))
+        return 0
+    if args.list:
+        taken = [f for f in s["list"] if f["status"] == PENDING]
+        for f in taken:
+            print(f"{f['link'] or '-'}\t{_one_line(f['path'])}")
+        rest = Counter(f["status"] for f in s["list"] if f["status"] != PENDING)
+        if rest:
+            print("Not in this list: " + ", ".join(f"{n} {_label(st, n)}" for st, n in rest.items()) + ". --json names them.", file=sys.stderr)
         return 0
     print(f"{s['source']}: {count(s['files'], 'file')} in {count(s['folders'], 'folder')} ({s['layout']}; {s['selection']})")
     if s["to_download"]:
@@ -238,6 +272,10 @@ def _scan(args) -> int:
     if s["renamed"]:
         print(f"  {s['renamed']} would be renamed to avoid a clash")
     return 0
+
+
+def _one_line(path: str) -> str:
+    return "".join("?" if c in "\r\n\t" else c for c in path)
 
 
 def _label(status: str, n: int) -> str:
@@ -298,7 +336,57 @@ def _report(args) -> int:
     return 0
 
 
+def read_links(source: str) -> List[str]:
+    """One link per line, whatever follows it. A list of `scan --list` has a "-" for a file without one."""
+    try:
+        data = sys.stdin.buffer.read() if source == "-" else Path(source).expanduser().read_bytes()
+        wide = data.startswith((b"\xff\xfe", b"\xfe\xff"))  # how Windows PowerShell saves what a command prints
+        lines = data.decode("utf-16" if wide else "utf-8-sig").splitlines()
+    except OSError as e:
+        raise UsageError(f"couldn't read {source}: {e.strerror}") from None
+    except UnicodeDecodeError:
+        raise UsageError(f"{'the list' if source == '-' else source} isn't a text file") from None
+    firsts = [line.split()[0] for line in lines if line.strip()]
+    return [w for w in firsts if w != "-" and not w.startswith("#")]
+
+
+class _Taker:
+    """Decides under which name a file is saved. What this run saved itself never counts as being there from before:
+    two different files of one name both stay, whatever the choice."""
+
+    def __init__(self, dest: Path, name: str = "", if_exists: str = "rename"):
+        self.dest, self.name, self.if_exists = dest, shared.clean(name) if name else "", if_exists
+        self.used: Set[str] = set()
+
+    def __call__(self, name: str, fmt: str) -> Optional[Path]:
+        """The path to save to, or None when it's there already and should stay."""
+        path = self._path(name, fmt)
+        if self.if_exists == "skip" and os.path.lexists(path):
+            return None
+        self.used.add(inventory.norm(str(path)))
+        return path
+
+    def wants(self, name: str, fmt: str) -> bool:
+        return self.if_exists != "skip" or not os.path.lexists(self._path(name, fmt))
+
+    def _path(self, name: str, fmt: str) -> Path:
+        if self.if_exists == "rename":
+            return _free_name(self.dest, self.name or name, fmt)
+        return _free_name(self.dest, self.name or name, fmt, lambda p: inventory.norm(str(p)) in self.used)
+
+
+def _there(url: str, take: _Taker, name: str, fmt: str) -> Dict[str, object]:
+    path = take._path(name, fmt)
+    take.used.add(inventory.norm(str(path)))
+    return {"url": url, "status": SKIPPED, "file": str(path), "note": "it was there already"}
+
+
 def _link(args) -> int:
+    args.urls = [*args.urls, *(read_links(args.links_from) if args.links_from else [])]
+    if not args.urls:
+        raise UsageError("the list holds no links" if args.links_from else "which link? Give one or more, or a list with --links-from")
+    if args.name and len(args.urls) > 1:
+        raise UsageError(f"--name is for one link, and there are {len(args.urls)}")
     formats = parse_formats(args.format, args.pdf, allow_bare=True)
     dest = args.dest.expanduser().resolve()
     run.check_drive(dest)
@@ -309,7 +397,8 @@ def _link(args) -> int:
         raise run.RunError(f"{in_the_way} exists and isn't a folder.") from None
     except OSError as e:
         raise run.RunError(f"couldn't create {args.dest} ({e.strerror or e})") from None
-    http = fetch.Http()
+    http = fetch.Http(speed=args.speed)
+    args.take = _Taker(dest, args.name, args.if_exists)
     results, code = [], 0
     slowed: List[bool] = []  # not empty once Google has slowed one download down for good; the rest needn't wait again
     ids = {parsed[1] for parsed in map(google.parse_link, args.urls) if parsed}
@@ -327,13 +416,13 @@ def _link(args) -> int:
             continue
         for res in _one_link(http, url, dest, formats, args, ids, slowed):
             results.append(res)
-            if res["status"] not in DONE:
+            if res["status"] not in (*DONE, SKIPPED):
                 code = max(code, 1)
     if args.json:
         print(json.dumps({"results": results}, indent=2, ensure_ascii=False))
     else:
         for r in results:
-            print(f"{LABELS.get(r['status'], r['status'])}: {r['url']}" + (f" → {r['file']}" if r.get("file") else "") + (f"  ({r['note']})" if r.get("note") else ""))
+            print(f"{'Left alone' if r['status'] == SKIPPED else LABELS.get(r['status'], r['status'])}: {r['url']}" + (f" → {r['file']}" if r.get("file") else "") + (f"  ({r['note']})" if r.get("note") else ""))
     return code
 
 
@@ -343,6 +432,7 @@ SLOWED = "Google asked to slow down. Wait a few minutes and run the same command
 def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[str]], args=None, ids=frozenset(),
               slowed: Optional[List[bool]] = None) -> List[Dict[str, object]]:
     slowed = [] if slowed is None else slowed
+    take = getattr(args, "take", None) or _Taker(dest)
     parsed = google.parse_link(url)
     if not parsed:
         return [{"url": url, "status": "failed", "note": "not a link to a Google file or a Google Drive folder"}]
@@ -351,7 +441,7 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
     last: List[Dict[str, object]] = []
     refused: List[Dict[str, object]] = []
     if not kind_name:  # an ordinary file, or a Google file whose link doesn't say so: then Drive has no file to hand out
-        got = _ordinary_file(http, url, gid, key, dest, slowed)
+        got = _ordinary_file(http, url, gid, key, dest, slowed, take)
         if got["status"] in ("not_shared", "download_off"):  # it's one or the other, and a Google file has more ways out
             refused = [got]
         elif got["status"] != "not_found":
@@ -366,9 +456,17 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
             e = Entry(rel=tmp_name, kind=kn, ext="", gid=gid, key=key, fmt=fmt)
             tmp = dest / (tmp_name + ".download")
             try:
-                out = fetch.Outcome(THROTTLE, FAILED, note=SLOWED) if slowed else _export_patiently(http, e, tmp)
+                out = fetch.Outcome(THROTTLE, FAILED, note=SLOWED) if slowed else _patiently(
+                    lambda: fetch.export(http, e, tmp, want=lambda name: take.wants(name, fmt)))
+                if out.status == SKIPPED:
+                    out_list.append({**_there(url, take, out.filename, fmt), "kind": kind.label, "format": fmt})
+                    continue
                 if out.status == CONVERTED:
-                    final = _free_name(dest, out.filename or tmp_name, fmt)
+                    final = take(out.filename or tmp_name, fmt)
+                    if not final:  # it came without a name, or a file of that name appeared meanwhile
+                        _remove(tmp)
+                        out_list.append({**_there(url, take, out.filename or tmp_name, fmt), "kind": kind.label, "format": fmt})
+                        continue
                     tmp.replace(final)
             except OSError as err:
                 out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
@@ -381,7 +479,7 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
                 continue
             if args is not None and getattr(args, "browser", None) and out.status in ("not_shared", "download_off"):
                 got = _link_via_browser(kind, gid, key, fmt, dest, args, ids)
-                if got.get("status") == CONVERTED:
+                if got.get("status") in (CONVERTED, SKIPPED):
                     out_list.append({"url": url, "kind": kind.label, "format": fmt, **got})
                     continue
                 why = str(got.get("note"))
@@ -400,14 +498,27 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
     return refused or last
 
 
-def _ordinary_file(http: fetch.Http, url: str, gid: str, key: str, dest: Path, slowed: List[bool]) -> Dict[str, object]:
+def _ending(name: str) -> str:
+    return inventory.split_ext(name)[1][1:]
+
+
+def _ordinary_file(http: fetch.Http, url: str, gid: str, key: str, dest: Path, slowed: List[bool], take: _Taker) -> Dict[str, object]:
     tmp = dest / (gid + ".download")
+
+    def want(name: str) -> bool:
+        return take.wants(shared.clean(name), _ending(shared.clean(name)))
+
     try:
         out = fetch.Outcome(THROTTLE, FAILED, note=SLOWED) if slowed else _patiently(
-            lambda: fetch.download(http, Entry(rel=gid, kind="file", ext="", gid=gid, key=key), tmp))
+            lambda: fetch.download(http, Entry(rel=gid, kind="file", ext="", gid=gid, key=key), tmp, want=want))
+        name = shared.clean(out.filename)
+        if out.status == SKIPPED:
+            return _there(url, take, name, _ending(name))
         if out.status == COPIED:
-            name = shared.clean(out.filename)
-            final = _free_name(dest, name, inventory.split_ext(name)[1][1:])
+            final = take(name, _ending(name))
+            if not final:
+                _remove(tmp)
+                return _there(url, take, name, _ending(name))
             tmp.replace(final)
             return {"url": url, "status": COPIED, "file": str(final)}
     except OSError as err:
@@ -421,9 +532,10 @@ def _ordinary_file(http: fetch.Http, url: str, gid: str, key: str, dest: Path, s
 def _one_folder(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[str]], args) -> Dict[str, object]:
     """A whole folder goes into one of its own, named after it. The same command later continues there."""
     try:
-        into = dest / shared.name_of(http, google.folder_link(url), _pause)
+        into = dest / (args.take.name or shared.name_of(http, google.folder_link(url), _pause))
         res = run.copy_library(run.Options(source=url, dest=into, formats=formats, http=http,
-                                           browser=args.browser, downloads=args.downloads, account=args.account))
+                                           browser=args.browser, downloads=args.downloads, account=args.account,
+                                           follow=not args.no_shortcuts))
     except shared.FolderError as err:
         return {"url": url, "status": FAILED, "note": str(err), "code": run.EXIT_THROTTLED if err.throttled else run.EXIT_FAILED}
     except run.RunError as err:
@@ -447,20 +559,17 @@ def _pause(seconds: float) -> None:
     time.sleep(seconds)
 
 
-def _export_patiently(http: fetch.Http, e: Entry, dest: Path) -> fetch.Outcome:
-    return _patiently(lambda: fetch.export(http, e, dest))
-
-
 def _patiently(ask: Callable[[], fetch.Outcome]) -> fetch.Outcome:
-    """Up to three tries when Google asks to slow down or an answer doesn't come through."""
+    """Up to three tries when Google asks to slow down or an answer doesn't come through. One that got a good part of
+    a big file further doesn't count."""
     waits = [2.0, 8.0]
     while True:
         out = ask()
         if out.signal not in (THROTTLE, TRANSIENT):
             return out
-        if not waits:
+        if not waits and not out.grew:
             break
-        wait = waits.pop(0)
+        wait = 2.0 if out.grew else waits.pop(0)
         _pause(wait if out.retry_after is None else min(30.0, out.retry_after))
     if out.signal == THROTTLE:
         return fetch.Outcome(out.signal, FAILED, note=SLOWED)
@@ -495,7 +604,12 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=
     if not check.ok:
         return {"status": "failed", "note": f"{got.name} isn't a valid .{fmt} ({check.problem})"}
     # Only the contents are copied, never the browser's note of where it came from; the download goes last.
-    final = _free_name(dest, got.name, fmt)
+    take = getattr(args, "take", None) or _Taker(dest)
+    if not take.wants(got.name, fmt):
+        _remove(got)
+        there = _there(url, take, got.name, fmt)
+        return {k: v for k, v in there.items() if k != "url"}
+    final = take(got.name, fmt)
     part = final.with_name(final.name + fetch.PARTIAL)
     try:
         shutil.copyfile(got, part)
@@ -514,13 +628,13 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=
     return out
 
 
-def _free_name(dest: Path, name: str, fmt: str) -> Path:
+def _free_name(dest: Path, name: str, fmt: str, taken: Callable[[Path], bool] = os.path.exists) -> Path:
     name = name.replace("/", "_").replace("\\", "_").strip() or f"download.{fmt}"
     if fmt and not name.lower().endswith("." + fmt.lower()):
         name += "." + fmt
     base, ext = (name[: -len(fmt) - 1], name[-len(fmt) - 1:]) if fmt else (name, "")
     cand, n = dest / name, 2
-    while cand.exists():
+    while taken(cand):
         cand, n = dest / f"{base} ({n}){ext}", n + 1
     return cand
 

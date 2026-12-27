@@ -42,9 +42,18 @@ It looks into every folder inside, converts the Google files, downloads all othe
 - **Later edits don't show.** That page has no exact dates, so a second run finds new files, not edited ones. For the newest versions of everything, copy into a new folder. If somebody replaces a file with another of the same name, the new one is saved beside the earlier copy.
 - **`--browser` gets Google files only.** An ordinary file that Google refuses, because its owner turned off downloading, is listed with the reason.
 - **Ordinary files are checked against the size Google gives**, not against the original's SHA-256, which Google doesn't tell. The report has the SHA-256 of the file you received.
-- **Shortcuts in the folder** are listed, not followed.
+- **Shortcuts in the folder are followed**, if what they lead to is shared by link as well. A file is saved under the shortcut's name, a folder with everything in it. No folder is copied twice, so shortcuts that lead back to where they came from do no harm. `gdocout scan` shows first how much that is, and `--no-shortcuts` only lists them.
 
-`gdocout link` also takes the link of a single ordinary file, such as a PDF or a photo.
+## What it does with single links
+
+```
+gdocout link LINK [LINK…] --dest ~/Downloads               # Google files, PDFs, photos, whole folders
+gdocout link LINK --dest ~/Downloads --name "Club rules"   # under a name of your own
+gdocout scan "FOLDER_LINK" --list > links.txt              # the link and path of every file in a shared folder
+gdocout link --links-from links.txt --dest ~/Downloads     # the links in a text file, one per line ("-": from a pipe)
+```
+
+If a file of the same name is there already, the new one is saved as `NAME (2)`. `--if-exists skip` leaves the old one and doesn't download, `--if-exists replace` replaces it. Two different files of one name in the same command both stay, whatever you choose.
 
 ## Install
 
@@ -86,6 +95,9 @@ Options for `copy` (and `scan`, to preview them):
 | `--downloads DIR` | where that browser saves downloads, if gdocout guesses wrong |
 | `--fetch-placeholders` | also ask Google Drive to download ordinary files that are only placeholders (Drive running and signed in) |
 | `--no-links` | don't leave link pages for files that couldn't be saved |
+| `--no-shortcuts` | in a shared folder's link: only list the shortcuts instead of copying what they lead to |
+| `--speed SPEED` | download at most this much a second, all downloads together, e.g. `5MB` or `500KB`. Downloads through your browser aren't slowed |
+| `--list` (only `scan`) | print the link and the path of every file the copy would take, one per line; with `--json`, every file with its status |
 | `--json` | print the summary as JSON |
 
 Types are categories (`documents`, `spreadsheets`, `presentations`, `pdf`, `images`, `video`, `audio`, `archives`, `text`, `ebooks`, `mapfiles`, `other`), Google types (`google`, `google-docs`, `google-sheets`, `google-slides`, `google-drawings`, `google-maps`, `google-forms`) or extensions (`.heic`). A category includes the matching Google files: `documents` means Word files and Google Docs.
@@ -100,6 +112,8 @@ Files left out by a choice are listed in the report as "left out by your choice"
 - **Permission to read the folder.** On macOS, the app you run gdocout from (Terminal, Claude…) needs access to Google Drive's folder, granted in System Settings › Privacy & Security › Files and Folders (or Full Disk Access). gdocout says so plainly when that's what's in the way.
 - **Room for the copy** and permission to write to the destination; `gdocout scan` tells you how much it will copy.
 - **Internet access to Google**: `docs.google.com`, `*.googleusercontent.com` (where the downloads come from), `www.google.com` for My Maps, and `drive.google.com` and `drive.usercontent.google.com` for links to folders and ordinary files.
+
+- **Behind a proxy**, nothing special: gdocout uses the one your system is set to, or the one in the `HTTPS_PROXY` environment variable.
 
 gdocout never handles a Google password, API key or browser cookie.
 
@@ -124,7 +138,7 @@ Google answers many errors with a web page, often with "200 OK", so a download t
 3. For Office files: every part inside passes its checksum, the parts Word, Excel or PowerPoint need are there, and the main XML parses.
 4. Facts are read out of it for the report: words and pictures in a document, sheet names, slide count, PDF pages. A valid but empty-looking file gets a warning.
 
-Files are written under a temporary name and only renamed into place after they pass, so a stopped run never leaves a half-written file behind.
+Files are written under a temporary name and only renamed into place after they pass, so nothing half-written ever carries a file's real name. When the download of a big ordinary file breaks off, what came so far stays as `NAME.gdocout-partial`, and gdocout goes on from there, in the same run or the next one. It does so only if Google still gives the file the same date, and starts afresh otherwise. (Google makes the Word, Excel and PowerPoint files anew for each download, so those always start from the beginning.)
 
 ## What Google's answers mean
 
@@ -153,7 +167,7 @@ Older files shared by link before Google's 2021 security update carry a *resourc
 
 Nothing here has a date yet.
 
-- Copying what your Google Drive shortcuts point to, instead of only listing them.
+- Following your Google Drive shortcuts in a folder on your computer, too, as it does in a shared folder's link.
 - A tested answer for Claude Cowork. Nobody has tried gdocout in it yet.
 
 Smaller things you can run into today are in SUPPORT.md's [Known and planned](SUPPORT.md#known-and-planned).

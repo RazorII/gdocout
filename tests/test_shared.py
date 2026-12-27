@@ -18,11 +18,6 @@ JPG = b"\xff\xd8" + b"x" * 200_000
 
 
 @pytest.fixture
-def http(fake_google):
-    return fetch.Http(timeout=10, rewrite=fake_google.rewrite)
-
-
-@pytest.fixture
 def folder(fake_google):
     f = fake_google
     f.folders[ROOT] = ("Club papers", [
@@ -32,7 +27,7 @@ def folder(fake_google):
         item("shortcut", "shortcut2aaaa", "Shortcut to a file")])
     f.folders["subfolder1aaa"] = ("Older", [item("presentation", "okslides1aaa", "Talk"), item("application/pdf", "pdf1aaaaaaaa", "Leaflet.pdf")])
     f.folders["emptyfolder1a"] = ("Empty", [])
-    f.folders["elsewhere1aaa"] = ("Elsewhere", [item("document", "okdoc9aaaaaa", "Not part of it")])
+    f.folders["elsewhere1aaa"] = ("Elsewhere", [item("document", "okdoc9aaaaaa", "Far away")])
     f.files["photo1aaaaaa"] = ("Harbour.JPG", JPG)
     f.files["pdf1aaaaaaaa"] = ("Leaflet.pdf", b"%PDF-1.7 leaflet")
     return f
@@ -71,15 +66,14 @@ def test_a_link_stays_a_link_on_the_command_line():
 # -- Google's page ---------------------------------------------------------
 def test_the_list_has_every_file_once_with_its_kind(folder, http):
     found = shared.look(http, (ROOT, ""))
-    assert found.name == "Club papers" and sorted(found.inventory.dirs) == ["Empty", "Older"]
+    assert found.name == "Club papers" and sorted(found.inventory.dirs) == ["Empty", "Older", "Shortcut to a folder"]
     assert rels(found) == ["Dues & fees.gsheet", "Harbour.JPG", "Locked.gdoc", "Minutes.gdoc", "Older/Leaflet.pdf", "Older/Talk.gslides",
-                           "Shortcut to a file", "Shortcut to a folder", "Survey.gform"]
+                           "Shortcut to a file", "Shortcut to a folder/Far away.gdoc", "Survey.gform"]
     by = {e.rel: e for e in found.inventory.entries}
     assert (by["Harbour.JPG"].kind, by["Harbour.JPG"].ext, by["Harbour.JPG"].is_online) == ("file", ".jpg", True)
     assert by["Minutes.gdoc"].gid == "okdoc1aaaaaa" and not by["Minutes.gdoc"].is_online
     assert by["Survey.gform"].status == "no_offline_format"
-    assert {by[n].status for n in ("Shortcut to a file", "Shortcut to a folder")} == {"link"}
-    assert not any("elsewhere1aaa" in hit for hit in folder.hits)
+    assert by["Shortcut to a file"].status == "link" and "deleted" in by["Shortcut to a file"].note
 
 
 @pytest.mark.parametrize("page", [
@@ -130,8 +124,8 @@ def test_folders_inside_each_other_end(folder, http):
     found = shared.look(http, (ROOT, ""))
     notes = {e.rel: e.note for e in found.inventory.entries}
     assert notes["Older/Round"] == "the same folder as the one being copied; not copied twice"
-    assert notes["Older/Itself"] == "the same folder as Older, where its files are; not copied twice" and found.inventory.dirs == ["Empty", "Older"]
-    assert "Older/Note.gdoc" in rels(found) and len([h for h in folder.hits if "embeddedfolderview" in h]) == 3
+    assert notes["Older/Itself"] == "the same folder as Older, where its files are; not copied twice" and found.inventory.dirs == ["Empty", "Older", "Shortcut to a folder"]
+    assert "Older/Note.gdoc" in rels(found) and len([h for h in folder.hits if "embeddedfolderview" in h]) == 4
 
 
 def test_resource_keys_go_along(folder, http, tmp_path):
@@ -273,7 +267,7 @@ def test_a_whole_folder(folder, http, tmp_path):
     res = run.copy_library(options(http, dest))
     s = res.summary
     assert res.code == run.EXIT_OK and s["finished"] and s["source"] == LINK
-    assert s["counts"] == {"converted": 3, "copied": 2, "download_off": 1, "no_offline_format": 1, "link": 2}
+    assert s["counts"] == {"converted": 4, "copied": 2, "download_off": 1, "no_offline_format": 1, "link": 1}
     assert (dest / "Harbour.JPG").read_bytes() == JPG and (dest / "Older/Leaflet.pdf").read_bytes() == b"%PDF-1.7 leaflet"
     assert (dest / "Minutes.docx").exists() and (dest / "Dues & fees.xlsx").exists() and (dest / "Older/Talk.pptx").exists()
     assert (dest / "Empty").is_dir() and (dest / "Locked (Google Docs link).html").exists()
@@ -316,7 +310,7 @@ def test_a_second_run_that_cannot_see_the_folder_changes_nothing(folder, http, t
         run.copy_library(options(http, dest))
     assert (dest / run.REPORT_NAME).read_bytes() == before
     folder.folders[ROOT] = good
-    assert run.copy_library(options(http, dest)).summary["counts"]["converted"] == 3
+    assert run.copy_library(options(http, dest)).summary["counts"]["converted"] == 4
 
 
 def test_stopping_while_it_looks_leaves_the_record_alone(folder, http, tmp_path):
@@ -353,8 +347,8 @@ def test_another_link_is_not_taken_for_a_folder(http, tmp_path, source):
 
 def test_a_scan_tells_what_a_copy_would_do_and_writes_nothing(folder, http, tmp_path, monkeypatch, capsys):
     s = run.scan(LINK, http=http)
-    assert (s["files"], s["to_download"], s["to_export"], s["to_copy"], s["folders"], s["name"]) == (9, 2, 4, 0, 2, "Club papers")
-    monkeypatch.setattr(run.fetch, "Http", lambda: http)
+    assert (s["files"], s["to_download"], s["to_export"], s["to_copy"], s["folders"], s["name"]) == (9, 2, 5, 0, 3, "Club papers")
+    monkeypatch.setattr(run.fetch, "Http", lambda **kw: http)
     assert cli.main(["scan", LINK]) == 0
     assert "2 ordinary files to download" in capsys.readouterr().out
     assert not list(tmp_path.iterdir()) and not any(h.startswith(("/usercontent", "/docs")) for h in folder.hits)
@@ -402,7 +396,7 @@ def test_the_name_a_download_comes_with(header, want):
 # -- the link command ------------------------------------------------------
 @pytest.fixture
 def link(tmp_path, folder, http, monkeypatch, capsys):
-    monkeypatch.setattr(cli.fetch, "Http", lambda: http)
+    monkeypatch.setattr(cli.fetch, "Http", lambda **kw: http)
     monkeypatch.setattr(cli, "_pause", lambda s: None)
     monkeypatch.setattr(run, "Pacer", lambda **kw: fast_pacer())
 
@@ -417,7 +411,7 @@ def link(tmp_path, folder, http, monkeypatch, capsys):
 
 def test_link_takes_a_folder_and_continues_it(link, folder):
     [r] = link(LINK)
-    assert r["file"] == str(link.dest / "Club papers") and "5 of 9 files saved" in r["note"] and r["status"] == "copied"
+    assert r["file"] == str(link.dest / "Club papers") and "6 of 9 files saved" in r["note"] and r["status"] == "copied"
     assert (link.dest / "Club papers/Older/Leaflet.pdf").exists()
     folder.hits.clear()
     link(LINK)
@@ -431,8 +425,8 @@ def test_a_folder_nothing_came_from_is_not_called_copied(link, folder):
 
 
 def test_two_shortcuts_are_not_called_one(link, folder):
-    folder.folders[ROOT] = ("Mixed", [item("document", "okdoc1aaaaaa", "One"), item("document", "okdoc2aaaaaa", "Two", target="okdoc2aaaaaa"),
-                                      item("document", "okdoc3aaaaaa", "Three", target="okdoc3aaaaaa")])
+    folder.folders[ROOT] = ("Mixed", [item("document", "okdoc1aaaaaa", "One"), item("shortcut", "shortcut3aaaa", "Two"),
+                                      item("shortcut", "shortcut4aaaa", "Three")])
     assert "1 of 3 files saved; 2 shortcuts, not followed." in link(LINK)[0]["note"]
 
 
@@ -510,11 +504,11 @@ def test_a_link_that_only_has_an_id_still_finds_a_doc(link):
 
 # -- the window ------------------------------------------------------------
 def test_the_window_scans_and_copies_a_shared_folder(folder, http, tmp_path, monkeypatch):
-    monkeypatch.setattr(run.fetch, "Http", lambda: http)
+    monkeypatch.setattr(run.fetch, "Http", lambda **kw: http)
     monkeypatch.setattr(run, "Pacer", lambda **kw: fast_pacer())
     form = {"source": LINK, "dest": str(tmp_path / "Copy")}
     s = gui.scan_form(form)
-    assert (s["name"], s["to_download"], s["to_export"]) == ("Club papers", 2, 4)
+    assert (s["name"], s["to_download"], s["to_export"]) == ("Club papers", 2, 5)
     job = gui.Job()
     gui.start_job(job, form)
     job.thread.join(timeout=60)

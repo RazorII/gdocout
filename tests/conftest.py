@@ -16,9 +16,11 @@ import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import pytest
+
+from gdocout import fetch
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -76,11 +78,19 @@ class FakeGoogle:
         self.throttle_next = 0
         self.folders = {}  # ID -> (title, [item(...), ...]); an ID that isn't here answers 404
         self.files = {}  # ID -> (name, content), handed out as Drive does it; or an answer of its own
+        self.targets = {}  # a shortcut's ID -> (the address it leads to, the name there)
+        self.cut = {}  # ID -> after how many bytes each of the next answers breaks off, e.g. [70_000, 0]
+        self.ranges = []  # the Range header of every download of an ordinary file, "" without one
+        self.no_ranges = False  # a server that always sends the whole file
+        self.dates = {}  # ID -> Last-Modified, where it isn't the usual one
 
     def answer(self, path: str):
         with self.lock:
             self.hits.append(path)
         parts = [p for p in path.split("?")[0].split("/") if p]
+        if parts[0] == "landing":
+            name = html.escape(parse_qs(path.partition("?")[2])["name"][0])
+            return 200, "text/html", f'<html><head><meta property="og:title" content="{name}"><title>{name} - Google Drive</title></head></html>'.encode()
         if parts[0] in ("drive", "usercontent"):
             return self.drive(parts[1], parse_qs(path.partition("?")[2])["id"][0])
         # /docs/<kind>/d/<id>/<action...>  or  /maps/d/kml
@@ -135,6 +145,11 @@ class FakeGoogle:
                 return 429, "text/html", b"<html><title>Too Many Requests</title></html>"
         if file_id.startswith("private"):
             return 401, "text/html", HTML_LOGIN
+        if page == "open":
+            if file_id not in self.targets:
+                return 404, "text/html", HTML_404
+            address, name = self.targets[file_id]
+            return 302, "text/html", b"", {"Location": "/landing?" + urlencode({"to": address, "name": name})}
         if page == "embeddedfolderview":
             got = self.folders.get(file_id)
             if got is None:
@@ -145,7 +160,7 @@ class FakeGoogle:
             return got
         name, content = got
         return 200, "application/octet-stream", content, {
-            "Content-Disposition": f"attachment; filename=\"file\"; filename*=UTF-8''{quote(name)}", "Last-Modified": "Sun, 27 Dec 2026 05:20:48 GMT"}
+            "Content-Disposition": f"attachment; filename=\"file\"; filename*=UTF-8''{quote(name)}", "Last-Modified": self.dates.get(file_id, "Sun, 27 Dec 2026 05:20:48 GMT")}
 
 
 TYPE = "https://drive-thirdparty.googleusercontent.com/16/type/"
@@ -190,19 +205,40 @@ def no_endless_test():
 
 
 @pytest.fixture
-def fake_google():
+def fake_google(monkeypatch):
     fake = FakeGoogle()
+    real_get = fetch.Http.get
+
+    def get(self, *args, **kw):
+        """Behind a redirect, tell the address Google would have, not the one of this server."""
+        r = real_get(self, *args, **kw)
+        if "/landing?" in r.final_url:
+            r.final_url = parse_qs(urlparse(r.final_url).query)["to"][0]
+        return r
+
+    monkeypatch.setattr(fetch.Http, "get", get)
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             code, ctype, body, *more = fake.answer(self.path)
             headers = {"Content-Length": str(len(body)), **(more[0] if more else {})}
+            cut = None
+            if self.path.startswith("/usercontent"):
+                asked, gid = self.headers.get("Range") or "", parse_qs(self.path.partition("?")[2])["id"][0]
+                fake.ranges.append(asked)
+                if asked and code == 200 and "Content-Disposition" in headers and not fake.no_ranges:
+                    start, whole = int(asked[len("bytes="):-1]), len(body)
+                    code, body = (206, body[start:]) if start < whole else (416, b"")
+                    headers.update({"Content-Length": str(len(body)), "Content-Range": f"bytes {start}-{whole - 1}/{whole}"})
+                if fake.cut.get(gid):
+                    cut = fake.cut[gid].pop(0)
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(body)
+            self.wfile.write(body[:cut])
+            self.close_connection = True
 
         def log_message(self, *a):
             pass
@@ -215,3 +251,8 @@ def fake_google():
         "https://drive.google.com/", base + "/drive/").replace("https://drive.usercontent.google.com/", base + "/usercontent/")
     yield fake
     server.shutdown()
+
+
+@pytest.fixture
+def http(fake_google):
+    return fetch.Http(timeout=10, rewrite=fake_google.rewrite)
