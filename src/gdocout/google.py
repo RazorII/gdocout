@@ -145,21 +145,53 @@ def parse_stub(data: bytes) -> Tuple[str, str, str]:
     return file_id, key, account
 
 
-def parse_link(url: str) -> Optional[Tuple[str, str, str]]:
-    """Return (kind, file_id, resource_key) for a Google link, kind "" when the link doesn't say."""
+def _take_apart(url: str):
+    """(host, path, its parts, query, resource key) of a link; None when it isn't one."""
     url = url.strip()
     if "://" not in url:
         url = "https://" + url
     try:
         u = urlparse(url)
+        host = (u.hostname or "").lower()
     except ValueError:
         return None
-    host = (u.hostname or "").lower()
     query = parse_qs(u.query)
     key = (query.get("resourcekey") or [""])[0]
     if key and not KEY_RE.match(key):
         key = ""
-    parts = [p for p in u.path.split("/") if p]
+    return host, u.path, [p for p in u.path.split("/") if p], query, key
+
+
+def folder_link(url: str) -> Optional[Tuple[str, str]]:
+    """Return (folder_id, resource_key) for a link to a Google Drive folder, None for anything else."""
+    taken = _take_apart(url)
+    if not taken or taken[0] != "drive.google.com":
+        return None
+    _, _, parts, query, key = taken
+    if "folders" in parts[:-1]:  # /drive/folders/ID, also /drive/u/0/folders/ID and /drive/mobile/folders/ID
+        gid = parts[parts.index("folders") + 1]
+    elif parts and parts[-1] in ("folderview", "embeddedfolderview"):
+        gid = (query.get("id") or [""])[0]
+    else:
+        return None
+    return (gid, key) if ID_RE.match(gid) else None
+
+
+def folder_url(file_id: str) -> str:
+    return "https://drive.google.com/drive/folders/" + file_id
+
+
+def download_url(file_id: str, key: str = "") -> str:
+    """Where Google Drive hands out an ordinary file. "confirm" answers its question about files too big for its virus scan."""
+    return with_key("https://drive.usercontent.google.com/download?export=download&confirm=t&id=" + file_id, key)
+
+
+def parse_link(url: str) -> Optional[Tuple[str, str, str]]:
+    """Return (kind, file_id, resource_key) for a Google link, kind "" when the link doesn't say."""
+    taken = _take_apart(url)
+    if not taken or folder_link(url):
+        return None
+    host, path, parts, query, key = taken
     if host == "docs.google.com" and parts:
         # /document/d/ID/..., also /document/u/0/d/ID/...
         kind = URL_KINDS.get(parts[0])
@@ -168,7 +200,7 @@ def parse_link(url: str) -> Optional[Tuple[str, str, str]]:
             if i + 1 < len(parts) and ID_RE.match(parts[i + 1]):
                 return kind, parts[i + 1], key
         return None
-    if host.endswith("google.com") and "/maps/d/" in u.path:
+    if host.endswith("google.com") and "/maps/d/" in path:
         mid = (query.get("mid") or [""])[0]
         return ("map", mid, key) if ID_RE.match(mid) else None
     if host == "drive.google.com":

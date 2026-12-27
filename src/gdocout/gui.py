@@ -28,7 +28,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from . import __version__, cli, google as gkinds, report, run
@@ -291,7 +291,7 @@ def start_job(job: Job, form: Dict[str, object]) -> Dict[str, object]:
     argv = form_to_argv(form, "copy")
     args = cli.build_parser().parse_args(argv)
     opts = cli.options_from_args(args)
-    run.check_paths(opts.source, opts.dest)  # fail now, in the page, not in the background
+    run.check(opts.source, opts.dest)  # fail now, in the page, not in the background
     job.__init__()
     job.command = command_line(argv)
     job.dest = opts.dest.expanduser().resolve()
@@ -430,7 +430,7 @@ def make_handler(token: str, port_ref: List[int], job: Job, stop: threading.Even
     return Handler
 
 
-def serve(port: int = 0, open_browser: bool = True, source: Optional[Path] = None, dest: Optional[Path] = None,
+def serve(port: int = 0, open_browser: bool = True, source: Union[Path, str, None] = None, dest: Optional[Path] = None,
           native_picker: bool = True) -> int:
     token = secrets.token_urlsafe(18)
     job, stop, port_ref = Job(), threading.Event(), [0]
@@ -438,7 +438,7 @@ def serve(port: int = 0, open_browser: bool = True, source: Optional[Path] = Non
     server.daemon_threads = True
     port_ref[0] = server.server_address[1]
     url = f"http://127.0.0.1:{port_ref[0]}/{token}/"
-    prefill = {k: str(v.expanduser().resolve()) for k, v in (("source", source), ("dest", dest)) if v}
+    prefill = {k: v if isinstance(v, str) else str(v.expanduser().resolve()) for k, v in (("source", source), ("dest", dest)) if v}
     if prefill:
         url += "#" + urlencode(prefill)
     threading.Thread(target=server.serve_forever, daemon=True).start()

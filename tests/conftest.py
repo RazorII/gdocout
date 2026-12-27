@@ -8,6 +8,7 @@ private file, 404 for a missing one, plus throttling and flaky answers.
 from __future__ import annotations
 
 import faulthandler
+import html
 import io
 import json
 import os
@@ -15,6 +16,7 @@ import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote
 
 import pytest
 
@@ -72,11 +74,15 @@ class FakeGoogle:
         self.lock = threading.Lock()
         self.always_429 = False
         self.throttle_next = 0
+        self.folders = {}  # ID -> (title, [item(...), ...]); an ID that isn't here answers 404
+        self.files = {}  # ID -> (name, content), handed out as Drive does it; or an answer of its own
 
     def answer(self, path: str):
         with self.lock:
             self.hits.append(path)
         parts = [p for p in path.split("?")[0].split("/") if p]
+        if parts[0] in ("drive", "usercontent"):
+            return self.drive(parts[1], parse_qs(path.partition("?")[2])["id"][0])
         # /docs/<kind>/d/<id>/<action...>  or  /maps/d/kml
         if parts[:3] == ["maps", "d", "kml"]:
             return 200, "application/vnd.google-earth.kmz", make_kmz()
@@ -121,6 +127,49 @@ class FakeGoogle:
         return 404, "text/html", HTML_404
 
 
+    def drive(self, page: str, file_id: str):
+        """The page that lists a shared folder, and the download of an ordinary file, as measured on 2026-12-27."""
+        with self.lock:
+            if self.throttle_next > 0:
+                self.throttle_next -= 1
+                return 429, "text/html", b"<html><title>Too Many Requests</title></html>"
+        if file_id.startswith("private"):
+            return 401, "text/html", HTML_LOGIN
+        if page == "embeddedfolderview":
+            got = self.folders.get(file_id)
+            if got is None:
+                return 404, "text/html", HTML_404
+            return 200, "text/html; charset=utf-8", got if isinstance(got, bytes) else folder_page(*got)
+        got = self.files.get(file_id, (404, "text/html", HTML_404))
+        if len(got) != 2:
+            return got
+        name, content = got
+        return 200, "application/octet-stream", content, {
+            "Content-Disposition": f"attachment; filename=\"file\"; filename*=UTF-8''{quote(name)}", "Last-Modified": "Sun, 27 Dec 2026 05:20:48 GMT"}
+
+
+TYPE = "https://drive-thirdparty.googleusercontent.com/16/type/"
+LINKS = {"document": "https://docs.google.com/document/d/{}/edit?usp=drive_web", "spreadsheet": "https://docs.google.com/spreadsheets/d/{}/edit",
+         "presentation": "https://docs.google.com/presentation/d/{}/edit", "folder": "https://drive.google.com/drive/folders/{}"}
+
+
+def item(kind: str, gid: str, name: str, target: str = "", key: str = "") -> str:
+    """One entry of Google's page of a folder. `target`: it's a shortcut to a folder with that ID."""
+    href = LINKS.get(kind, "https://drive.google.com/file/d/{}/view").format(target or gid)
+    href += ("&" if "?" in href else "?") + "resourcekey=" + key if key else ""
+    mime = "application/vnd.google-apps." + kind if "/" not in kind else kind
+    mark = '<div class="drive-shortcut-icon"></div>' if target else ""
+    return (f'<div class="flip-entry" id="entry-{gid}" tabindex="0" role="link"><div class="flip-entry-info"><a href="{html.escape(href)}" target="_blank">'
+            f'<div class="flip-entry-visual"><div class="flip-entry-visual-card"><img src="https://lh3.googleusercontent.com/drive-storage/abc=s190" alt=""/>'
+            f'</div></div><div class="flip-entry-list-icon"><img src="{TYPE}{mime}" alt=""/>{mark}</div>'
+            f'<div class="flip-entry-title">{html.escape(name)}</div></a></div><div class="flip-entry-last-modified"><div>9:18 pm</div></div></div>')
+
+
+def folder_page(title: str, items) -> bytes:
+    return (f"<!DOCTYPE html><html><head><title>{html.escape(title)}</title><script>var a = '<div class=\"x\">';</script></head><body>"
+            f'<div class="flip-container"><div class="flip-entries">{"".join(items)}</div></div></body></html>').encode("utf-8")
+
+
 LIMIT = 300  # seconds for one test; the slowest needs a small part of that
 _terminal = []
 
@@ -146,10 +195,12 @@ def fake_google():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            code, ctype, body = fake.answer(self.path)
+            code, ctype, body, *more = fake.answer(self.path)
+            headers = {"Content-Length": str(len(body)), **(more[0] if more else {})}
             self.send_response(code)
             self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -160,6 +211,7 @@ def fake_google():
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
-    fake.rewrite = lambda u: u.replace("https://docs.google.com", base + "/docs").replace("https://www.google.com/maps", base + "/maps")
+    fake.rewrite = lambda u: u.replace("https://docs.google.com", base + "/docs").replace("https://www.google.com/maps", base + "/maps").replace(
+        "https://drive.google.com/", base + "/drive/").replace("https://drive.usercontent.google.com/", base + "/usercontent/")
     yield fake
     server.shutdown()

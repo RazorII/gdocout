@@ -39,7 +39,7 @@ from typing import Callable, Dict, List, Optional
 from urllib.parse import unquote
 
 from . import __version__, google, validate
-from .model import CONVERTED, DOWNLOAD_OFF, FAILED, NOT_FOUND, NOT_SHARED, Entry
+from .model import CONVERTED, COPIED, DOWNLOAD_OFF, FAILED, NOT_FOUND, NOT_SHARED, Entry
 from .pacing import OK, THROTTLE, TRANSIENT
 
 USER_AGENT = f"gdocout/{__version__} (+https://github.com/RazorII/gdocout)"
@@ -61,6 +61,7 @@ class Response:
     retry_after: Optional[float] = None
     head: bytes = b""  # first bytes of the body
     filename: str = ""  # from Content-Disposition
+    modified: Optional[float] = None  # from Last-Modified
     error: str = ""  # network failure, when there's no HTTP answer at all
     final: bool = False  # that failure is a certificate problem: trying again can't help
 
@@ -131,7 +132,8 @@ class Http:
         self.tls = _tls_context()
         self.opener = urllib.request.build_opener(NoRedirectToSorry(), urllib.request.HTTPSHandler(context=self.tls))
 
-    def get(self, url: str, headers: Optional[Dict[str, str]] = None, save_to: Optional[Path] = None) -> Response:
+    def get(self, url: str, headers: Optional[Dict[str, str]] = None, save_to: Optional[Path] = None,
+            most: int = 4096) -> Response:
         req = urllib.request.Request(self.rewrite(url), headers={"User-Agent": USER_AGENT, **(headers or {})})
         r = Response()
         try:
@@ -158,12 +160,13 @@ class Http:
             r.final_url = resp.geturl()
             r.content_type = resp.headers.get("Content-Type", "")
             r.filename = _filename(resp.headers.get("Content-Disposition", ""))
+            r.modified = _date(resp.headers.get("Last-Modified"))
             try:
                 if save_to is None:
-                    r.head = resp.read(4096)
+                    r.head = resp.read(most)
                 else:
                     with open(save_to, "wb") as f:
-                        first = True
+                        first, got = True, 0
                         while True:
                             block = resp.read(CHUNK)
                             if not block:
@@ -171,8 +174,12 @@ class Http:
                             if first:
                                 r.head, first = block[:4096], False
                             f.write(block)
+                            got += len(block)
                         f.flush()
                         os.fsync(f.fileno())
+                    size = resp.headers.get("Content-Length") or ""
+                    if size.isdigit() and got != int(size):  # Python doesn't mind an answer that ends early
+                        r.error = f"the download broke off ({got} of {size} bytes)"
             except (socket.timeout, TimeoutError, ConnectionError, HTTPException, OSError) as e:
                 if getattr(e, "errno", None) in NO_ROOM:  # the disk, not the connection: another try can't help
                     raise
@@ -206,6 +213,13 @@ def _retry_after(value: Optional[str]) -> Optional[float]:
             return None
 
 
+def _date(value: Optional[str]) -> Optional[float]:
+    try:
+        return parsedate_to_datetime(value).timestamp() if value else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def _filename(disposition: str) -> str:
     # attachment; filename="x.docx"; filename*=UTF-8''x%20y.docx
     star = disposition.split("filename*=")
@@ -213,6 +227,9 @@ def _filename(disposition: str) -> str:
         value = star[1].split(";")[0].strip()
         if "''" in value:
             return unquote(value.split("''", 1)[1])
+    quoted = re.search(r'filename="((?:[^"\\]|\\.)*)"', disposition)
+    if quoted:  # a name may hold a semicolon
+        return re.sub(r"\\(.)", r"\1", quoted.group(1))
     plain = disposition.split("filename=")
     if len(plain) > 1:
         return plain[1].split(";")[0].strip().strip('"')
@@ -286,6 +303,53 @@ def export(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path]
             return Outcome(OK, NOT_FOUND, note=note)
         title = page_title(r.head)
         return Outcome(OK, FAILED, note=f"Google answered {r.status}" + (f": {title}" if title else ""))
+    finally:
+        if part.exists():
+            try:
+                part.unlink()
+            except OSError:
+                pass
+
+
+def download(http: Http, entry: Entry, dest: Path, place: Optional[Callable[[Path], Path]] = None) -> Outcome:
+    """Download an ordinary file (a PDF, a photo) that is shared by link, as it is. Works like export().
+
+    A file comes with a name; every page Google answers instead, also with "200 OK", comes without one.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + PARTIAL)
+    try:
+        r = http.get(google.download_url(entry.gid, entry.key), {"Accept-Language": "en", **google.key_header(entry.gid, entry.key)},
+                     save_to=part)
+        if r.error:
+            return _network_failure(r)
+        if throttled(r):
+            return Outcome(THROTTLE, retry_after=r.retry_after)
+        if r.status >= 500:
+            return Outcome(TRANSIENT, note=f"Google answered {r.status}")
+        if r.status in (404, 410):
+            return Outcome(OK, NOT_FOUND, note="Google has no file with this ID: it was deleted, or the link is wrong.")
+        if r.status == 401 or "accounts.google." in r.final_url:
+            return Outcome(OK, NOT_SHARED, note="Not shared with 'anyone with the link'; Google wants a sign-in.")
+        title = page_title(r.head)
+        if r.status == 200 and not r.filename and "can't download" in title.lower().replace("\u2019", "'"):
+            return Outcome(OK, DOWNLOAD_OFF, note="Google doesn't let it be downloaded: its owner turned that off, or the link "
+                           "is to a shortcut.")
+        if r.status != 200 or not r.filename:
+            return Outcome(OK, FAILED, note=f"Google answered {r.status} without the file" + (f": {title}" if title else "")
+                           + ". This can be a temporary limit on a much-downloaded file; running gdocout again later retries it.")
+        size = part.stat().st_size
+        if r.modified:
+            try:
+                os.utime(part, (r.modified, r.modified))
+            except OSError:
+                pass
+        if place:
+            dest = place(part)
+        else:
+            os.replace(part, dest)
+        unhide(dest)
+        return Outcome(OK, COPIED, out_size=size, filename=r.filename)
     finally:
         if part.exists():
             try:

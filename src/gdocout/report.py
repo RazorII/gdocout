@@ -42,7 +42,7 @@ NOT_SHOWN = {"sha256", "last", "next", "beside", "page", "undated", "unsure", "r
 def rows(entries: List[Entry]) -> List[Dict[str, object]]:
     out = []
     for e in sorted(entries, key=lambda e: e.rel.casefold()):
-        row: Dict[str, object] = {"p": e.rel, "k": e.kind, "x": e.ext, "s": e.size, "st": e.status}
+        row: Dict[str, object] = {"p": e.rel, "k": e.kind, "x": e.ext, "s": (e.out_size or 0) if e.is_online else e.size, "st": e.status}
         if e.out_rel:
             row["o"] = e.out_rel
         if e.link_rel:

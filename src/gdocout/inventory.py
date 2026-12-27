@@ -151,6 +151,8 @@ def count_as_here(e: Entry) -> None:
 
 def google_base(e: Entry) -> str:
     """The name a Google file's copy is built from: "Report.docx.gdoc" -> "Report"."""
+    if not e.is_google:
+        return split_ext(e.name)[0]
     kind = google.KINDS[e.kind]
     stub_base, _ = split_ext(e.name)
     base, inner = split_ext(stub_base)
@@ -262,7 +264,7 @@ def summary(entries: Iterable[Entry]) -> Dict[str, object]:
     entries = list(entries)
     by_status = Counter(e.status for e in entries)
     google_kinds = Counter(e.kind for e in entries if e.is_google)
-    to_copy = [e for e in entries if not e.is_google and e.status == PENDING]
+    to_copy = [e for e in entries if not e.is_google and not e.is_online and e.status == PENDING]
     to_export = [e for e in entries if e.is_google and e.status == PENDING]
     return {
         "files": len(entries),
@@ -271,4 +273,5 @@ def summary(entries: Iterable[Entry]) -> Dict[str, object]:
         "to_copy": len(to_copy),
         "to_copy_bytes": sum(e.size for e in to_copy),
         "to_export": len(to_export),
+        "to_download": sum(1 for e in entries if e.is_online and e.status == PENDING),
     }

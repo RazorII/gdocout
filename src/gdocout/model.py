@@ -42,7 +42,8 @@ LINKED_FOLDER = "To copy a linked folder, run gdocout again with that folder as 
 
 EXPLAIN: Dict[str, str] = {
     CONVERTED: "Downloaded from Google in an offline format and checked.",
-    COPIED: "Copied as it is; the copy's SHA-256 matches the original's.",
+    COPIED: "Copied as it is; the copy's SHA-256 matches the original's. "
+    "(From a folder link: downloaded as it is, in the size Google gave.)",
     DOWNLOAD_OFF: "Anyone with the link can view it, but its owner turned off downloading. "
     "Only the owner can change that (Share > settings > 'Viewers and commenters can see the option to download').",
     NOT_SHARED: "Google wants a sign-in: the file isn't shared with 'anyone with the link'. Ask its owner to share it that way.",
@@ -105,3 +106,8 @@ class Entry:
     @property
     def is_google(self) -> bool:
         return self.kind != "file"
+
+    @property
+    def is_online(self) -> bool:
+        """An ordinary file that has to be downloaded, because it comes from a link."""
+        return self.kind == "file" and bool(self.gid)

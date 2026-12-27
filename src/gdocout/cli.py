@@ -10,11 +10,11 @@ import sqlite3
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Union
 
-from . import __version__, browser, fetch, google, inventory, report, run, validate
+from . import __version__, browser, fetch, google, inventory, report, run, shared, validate
 from .inventory import REPORT_NAME, STATE_DIR
-from .model import CONVERTED, FAILED, LABELS, LINK, RECHECK, Entry, count
+from .model import CONVERTED, COPIED, DONE, FAILED, LABELS, LINK, RECHECK, Entry, count
 from .pacing import OK, THROTTLE, TRANSIENT
 from .selection import Selection, parse_types, read_list
 from .state import State
@@ -52,31 +52,37 @@ def add_choice_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-convert", action="store_true", help="don't download Google files this run")
 
 
+def _source(text: str) -> Union[Path, str]:
+    """A folder on this computer, or a link, which must stay as it is: as a path it would lose a slash."""
+    return text if "://" in text or google.folder_link(text) else Path(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="gdocout",
         description="Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files without signing in, "
-        "and copy everything else. Works on files shared 'anyone with the link': one link at a time, or a whole "
-        "Google Drive saved offline.",
+        "and copy everything else. Works on files shared 'anyone with the link': one link at a time, the link of a "
+        "whole folder, or a whole Google Drive saved offline.",
     )
     p.add_argument("--version", action="version", version=f"gdocout {__version__}")
     sub = p.add_subparsers(dest="cmd", metavar="COMMAND")
 
-    s = sub.add_parser("scan", help="look through a folder and say what a copy would do (offline, writes nothing)")
-    s.add_argument("source", type=Path)
+    s = sub.add_parser("scan", help="look through a folder and say what a copy would do (writes nothing)")
+    s.add_argument("source", type=_source, help="the folder, or the link of a Google Drive folder shared 'anyone with the link'")
     add_choice_options(s)
     s.add_argument("--json", action="store_true")
 
     c = sub.add_parser("copy", help="copy a folder, converting every Google file it can; resumable")
-    c.add_argument("source", type=Path, help="the offline Google Drive folder")
+    c.add_argument("source", type=_source, help="the offline Google Drive folder, or the link of a Drive folder shared 'anyone with the link'")
     c.add_argument("--dest", type=Path, required=True, help="where the copy goes: an empty folder, or one gdocout copied into before (to continue)")
     add_choice_options(c)
-    c.add_argument("--limit", type=int, metavar="N", help="download at most N Google files this run (a sample, to check sharing first)")
+    c.add_argument("--limit", type=int, metavar="N", help="download at most N files from Google this run (a sample, to check sharing first)")
     c.add_argument("--recheck", action="store_true", help="ask Google again about files it refused before (after an owner changed sharing)")
     c.add_argument("--no-links", action="store_true", help="don't leave a link page where a Google file couldn't be saved")
     c.add_argument("--fetch-placeholders", action="store_true", help="also ask Google Drive to download ordinary files that are only placeholders on this computer (Drive must be running and signed in); Google's own shortcut files are always asked for")
     c.add_argument("--browser", nargs="?", const="default", choices=["default", *browser.BROWSERS], help="for files that aren't shared by link: download them through your web browser, signed in to Google with an account that can open them (recommended: the account Google Drive uses). Optionally name the browser")
     c.add_argument("--downloads", type=Path, metavar="DIR", help="where that browser saves downloads (found by itself for Chrome, Edge and Brave; otherwise your system's downloads folder)")
+    c.add_argument("--account", metavar="EMAIL", default="", help="with --browser and the link of a shared folder: the Google account in the browser that can open the files")
     c.add_argument("--max-workers", type=int, default=8, metavar="N", help="most downloads at once (default 8; gdocout starts lower and works up)")
     c.add_argument("--json", action="store_true", help="print the summary as JSON")
 
@@ -84,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("dest", type=Path)
     r.add_argument("--json", action="store_true")
 
-    ln = sub.add_parser("link", help="download Google Docs/Sheets/Slides links as files")
+    ln = sub.add_parser("link", help="download Google Drive links as files: a Doc, Sheet or Slides file, any other file, or a whole folder")
     ln.add_argument("urls", nargs="+")
     ln.add_argument("--dest", type=Path, required=True, help="folder to save into")
     ln.add_argument("--format", action="append", default=[], metavar="FMT[,FMT] or KIND=FMT[,FMT]", help="e.g. pdf, docx,pdf or document=pdf")
@@ -97,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = sub.add_parser("gui", help="open a window in your web browser with every option")
     g.add_argument("--port", type=int, default=0, help="local port (default: any free one)")
     g.add_argument("--no-browser", action="store_true", help="print the address instead of opening the browser")
-    g.add_argument("--source", type=Path, help="open with this folder already chosen (and looked through)")
+    g.add_argument("--source", type=_source, help="open with this folder, or link of a shared one, already chosen (and looked through)")
     g.add_argument("--dest", type=Path, help="open with this destination already chosen")
     g.add_argument("--no-native-picker", action="store_true", help="choose folders inside the page instead of the system's folder dialog")
     return p
@@ -197,11 +203,13 @@ def selection_from_args(args) -> Selection:
 
 
 def options_from_args(args) -> run.Options:
+    if args.account and isinstance(args.source, Path):
+        raise UsageError("--account is for the link of a shared folder; in a folder on this computer, Google Drive's shortcut files name the account")
     return run.Options(
         source=args.source, dest=args.dest, flat=args.flat,
         formats=parse_formats(args.format, args.pdf), selection=selection_from_args(args),
         limit=args.limit, recheck=args.recheck, links=not args.no_links,
-        fetch_placeholders=args.fetch_placeholders, browser=args.browser, downloads=args.downloads,
+        fetch_placeholders=args.fetch_placeholders, browser=args.browser, downloads=args.downloads, account=args.account,
         max_workers=max(1, min(args.max_workers, 16)),
     )
 
@@ -212,7 +220,10 @@ def _scan(args) -> int:
         print(json.dumps(s, indent=2, ensure_ascii=False))
         return 0
     print(f"{s['source']}: {count(s['files'], 'file')} in {count(s['folders'], 'folder')} ({s['layout']}; {s['selection']})")
-    print(f"  {count(s['to_copy'], 'ordinary file')} to copy ({run._size(s['to_copy_bytes'])})")
+    if s["to_download"]:
+        print(f"  {count(s['to_download'], 'ordinary file')} to download (Google's list of a shared folder doesn't tell sizes)")
+    else:
+        print(f"  {count(s['to_copy'], 'ordinary file')} to copy ({run._size(s['to_copy_bytes'])})")
     kinds = ", ".join(f"{n} {google.KINDS[k].label}" for k, n in sorted(s["google_by_kind"].items()))
     print(f"  {count(s['to_export'], 'Google file')} to download"
           + (f" (+{count(s['extra_downloads'], 'extra format')})" if s["extra_downloads"] else "")
@@ -300,10 +311,21 @@ def _link(args) -> int:
     slowed: List[bool] = []  # not empty once Google has slowed one download down for good; the rest needn't wait again
     ids = {parsed[1] for parsed in map(google.parse_link, args.urls) if parsed}
     for url in args.urls:
+        if google.folder_link(url):
+            res = _one_folder(http, url, dest, formats, args) if not slowed else {
+                "url": url, "status": FAILED, "note": SLOWED, "code": run.EXIT_THROTTLED}
+            results.append(res)
+            ended = res.pop("code")
+            code = max(code, ended)
+            if ended == run.EXIT_INTERRUPTED:
+                break
+            if ended == run.EXIT_THROTTLED:
+                slowed.append(True)
+            continue
         for res in _one_link(http, url, dest, formats, args, ids, slowed):
             results.append(res)
-            if res["status"] != CONVERTED:
-                code = 1
+            if res["status"] not in DONE:
+                code = max(code, 1)
     if args.json:
         print(json.dumps({"results": results}, indent=2, ensure_ascii=False))
     else:
@@ -320,10 +342,17 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
     slowed = [] if slowed is None else slowed
     parsed = google.parse_link(url)
     if not parsed:
-        return [{"url": url, "status": "failed", "note": "not a Google Docs, Sheets, Slides, Drawings or My Maps link"}]
+        return [{"url": url, "status": "failed", "note": "not a link to a Google file or a Google Drive folder"}]
     kind_name, gid, key = parsed
     kinds = [kind_name] if kind_name else ["document", "spreadsheet", "presentation"]
     last: List[Dict[str, object]] = []
+    refused: List[Dict[str, object]] = []
+    if not kind_name:  # an ordinary file, or a Google file whose link doesn't say so: then Drive has no file to hand out
+        got = _ordinary_file(http, url, gid, key, dest, slowed)
+        if got["status"] in ("not_shared", "download_off"):  # it's one or the other, and a Google file has more ways out
+            refused = [got]
+        elif got["status"] != "not_found":
+            return [got]
     for kn in kinds:
         kind = google.KINDS[kn]
         if not kind.exports:
@@ -357,10 +386,51 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
             out_list.append({"url": url, "status": out.status or "failed", "format": fmt, "note": out.note})
             if out.status in RECHECK:
                 break  # a refusal applies to every format; anything else may not
+        if refused and out_list and out_list[0]["status"] in ("not_shared", "download_off"):
+            break  # what it is can't be known, so nothing is said about a document
         if out_list and (kind_name or out_list[0]["status"] != "not_found"):
             return out_list
         last = out_list
-    return last
+    if refused and getattr(args, "browser", None):
+        refused[0]["note"] += (" Your browser couldn't get it as a Google Doc. If it's another kind of file, such as a PDF, "
+                               "download it in the browser yourself: gdocout uses the browser for Google files only.")
+    return refused or last
+
+
+def _ordinary_file(http: fetch.Http, url: str, gid: str, key: str, dest: Path, slowed: List[bool]) -> Dict[str, object]:
+    tmp = dest / (gid + ".download")
+    try:
+        out = fetch.Outcome(THROTTLE, FAILED, note=SLOWED) if slowed else _patiently(
+            lambda: fetch.download(http, Entry(rel=gid, kind="file", ext="", gid=gid, key=key), tmp))
+        if out.status == COPIED:
+            name = shared.clean(out.filename)
+            final = _free_name(dest, name, inventory.split_ext(name)[1][1:])
+            tmp.replace(final)
+            return {"url": url, "status": COPIED, "file": str(final)}
+    except OSError as err:
+        out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
+        _remove(tmp)
+    if out.signal == THROTTLE:
+        slowed.append(True)
+    return {"url": url, "status": out.status or FAILED, "note": out.note}
+
+
+def _one_folder(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[str]], args) -> Dict[str, object]:
+    """A whole folder goes into one of its own, named after it. The same command later continues there."""
+    try:
+        into = dest / shared.name_of(http, google.folder_link(url), _pause)
+        res = run.copy_library(run.Options(source=url, dest=into, formats=formats, http=http,
+                                           browser=args.browser, downloads=args.downloads, account=args.account))
+    except shared.FolderError as err:
+        return {"url": url, "status": FAILED, "note": str(err), "code": run.EXIT_THROTTLED if err.throttled else run.EXIT_FAILED}
+    except run.RunError as err:
+        return {"url": url, "status": FAILED, "note": str(err), "code": getattr(err, "code", run.EXIT_USAGE)}
+    s = res.summary
+    done = sum(n for st, n in s["counts"].items() if st in DONE)
+    rest = ", ".join(f"{n} {LABELS[st].lower()}" for st, n in s["counts"].items() if st not in DONE)
+    code = res.code or (run.EXIT_FAILED if s["files"] and not done else run.EXIT_OK)
+    return {"url": url, "status": COPIED if code == run.EXIT_OK else FAILED, "file": str(into), "counts": s["counts"], "report": s["report"],
+            "note": f"{done} of {count(s['files'], 'file')} saved" + (f"; {rest}" if rest else "") + f". Report: {s['report']}", "code": code}
 
 
 def _remove(path: Path) -> None:
@@ -375,10 +445,14 @@ def _pause(seconds: float) -> None:
 
 
 def _export_patiently(http: fetch.Http, e: Entry, dest: Path) -> fetch.Outcome:
+    return _patiently(lambda: fetch.export(http, e, dest))
+
+
+def _patiently(ask: Callable[[], fetch.Outcome]) -> fetch.Outcome:
     """Up to three tries when Google asks to slow down or an answer doesn't come through."""
     waits = [2.0, 8.0]
     while True:
-        out = fetch.export(http, e, dest)
+        out = ask()
         if out.signal not in (THROTTLE, TRANSIENT):
             return out
         if not waits:
@@ -439,9 +513,9 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=
 
 def _free_name(dest: Path, name: str, fmt: str) -> Path:
     name = name.replace("/", "_").replace("\\", "_").strip() or f"download.{fmt}"
-    if not name.lower().endswith("." + fmt):
+    if fmt and not name.lower().endswith("." + fmt.lower()):
         name += "." + fmt
-    base, ext = name[: -len(fmt) - 1], "." + fmt
+    base, ext = (name[: -len(fmt) - 1], name[-len(fmt) - 1:]) if fmt else (name, "")
     cand, n = dest / name, 2
     while cand.exists():
         cand, n = dest / f"{base} ({n}){ext}", n + 1

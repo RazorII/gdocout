@@ -1,6 +1,6 @@
 ---
 name: gdocout
-description: 'Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files without giving anything your Google password: files shared "anyone with the link" come straight from Google, the rest through the user''s own signed-in web browser. Works on one link at a time, or on a whole Google Drive saved offline (a Google Drive for desktop folder, where Google files are small .gdoc/.gsheet/.gslides shortcut files), copying everything else as it is and writing a filterable HTML report of every file. Use whenever the user wants Google Docs/Sheets/Slides as Office or PDF files, wants an offline or "leaving Google" copy of a Drive folder, has .gdoc/.gsheet/.gslides files that won''t open, or asks which Google files in a folder can''t be downloaded.'
+description: 'Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files without giving anything your Google password: files shared "anyone with the link" come straight from Google, the rest through the user''s own signed-in web browser. Works on one link, on the link of a whole shared Drive folder, or on a whole Google Drive saved offline (a Google Drive for desktop folder, where Google files are small .gdoc/.gsheet/.gslides shortcut files), copying everything else as it is and writing a filterable HTML report of every file. Use whenever the user wants Google Docs/Sheets/Slides as Office or PDF files, wants an offline or "leaving Google" copy of a Drive folder, pastes a drive.google.com folder link to download, has .gdoc/.gsheet/.gslides files that won''t open, or asks which Google files in a folder can''t be downloaded.'
 license: MIT
 ---
 
@@ -26,7 +26,17 @@ Use whichever works for everything below. This plugin doesn't install gdocout. I
 gdocout link URL [URL ...] --dest FOLDER [--format pdf] --json
 ```
 
-Docs become .docx, Sheets .xlsx, Slides .pptx unless `--format` says otherwise (`pdf`, `odt`, `md`, `epub` for Docs; `pdf`, `ods` for Sheets; `pdf`, `odp` for Slides). Ask where to save if the user hasn't said. Report each result's `status` in plain words (section 5).
+Docs become .docx, Sheets .xlsx, Slides .pptx unless `--format` says otherwise (`pdf`, `odt`, `md`, `epub` for Docs; `pdf`, `ods` for Sheets; `pdf`, `odp` for Slides). The link of an ordinary file (a PDF, a photo) saves that file as it is. Ask where to save if the user hasn't said. Report each result's `status` in plain words (section 5).
+
+## 2b. The link of a whole shared folder
+
+A link like `https://drive.google.com/drive/folders/…` works everywhere below in place of SOURCE, in quotes: `gdocout scan "LINK" --json`, then `gdocout copy "LINK" --dest DEST --json`. Ask the questions in 3a first (destination always). Nothing has to be on the computer and no sign-in is needed, so skip 3a2. `gdocout link "LINK" --dest FOLDER` is the short way: it makes a folder inside FOLDER, named after the shared one.
+
+- The folder must be shared "anyone with the link". If it isn't, gdocout can't see what's in it, also not with `--browser`. Tell the user the owner has to share it, or to use Google Drive for desktop.
+- `scan` asks Google for the list and can't give sizes. `to_download` counts the ordinary files.
+- Shortcuts in the folder are listed (`link`), not followed. Say so.
+- Running it again continues, or adds new files. It can't see that a file was edited since. If the user wants the newest versions, use a new destination.
+- "Google's page of this folder isn't what gdocout expects": Google changed the page. Nothing was copied in that run. Tell the user, and don't look for the files another way.
 
 ## 3. A whole offline Google Drive folder
 
@@ -59,7 +69,7 @@ gdocout takes a download only if it can tell that it's the right file: by the ad
 gdocout scan SOURCE --json
 ```
 
-Offline and writes nothing. Tell the user, in a few lines: how many files and folders, how many ordinary files to copy and their total size, how many Google files to download and of which kinds, the time estimate (`estimate_note`), and anything in `attention` (files with no offline format such as Google Forms, placeholders that aren't on this computer, unreadable shortcut files, and `link`: shortcuts the user added in Google Drive, which aren't followed). If `link` has a `hint`, at least one of them is a folder: ask whether it should be copied too. That's its own run, with that folder as SOURCE and a new destination. Placeholders (`not_on_disk`) are ordinary files Drive hasn't downloaded: the user should make it available offline first, or accept that those files will be missing.
+Offline for a folder on the computer, and writes nothing. Tell the user, in a few lines: how many files and folders, how many ordinary files to copy and their total size, how many Google files to download and of which kinds, the time estimate (`estimate_note`), and anything in `attention` (files with no offline format such as Google Forms, placeholders that aren't on this computer, unreadable shortcut files, and `link`: shortcuts the user added in Google Drive, which aren't followed). If `link` has a `hint`, at least one of them is a folder: ask whether it should be copied too. That's its own run, with that folder as SOURCE and a new destination. Placeholders (`not_on_disk`) are ordinary files Drive hasn't downloaded: the user should make it available offline first, or accept that those files will be missing.
 
 ### 3c. Try a sample, then the whole thing
 

@@ -47,9 +47,9 @@ import time
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
 
-from . import __version__, browser, fetch, google, inventory, placeholders, report, validate
+from . import __version__, browser, fetch, google, inventory, placeholders, report, shared, validate
 from .fetch import NO_ROOM
 from .inventory import REPORT_NAME, STATE_DIR
 from .model import (
@@ -74,6 +74,7 @@ LEFT_ALONE = "The file that was here was changed or isn't gdocout's, so it stays
 OLDER = "It changed since the last copy, but only a placeholder is on this computer. The copy still holds the older version."
 STOPPED_BY_HAND = "Stopped by hand. Everything finished so far is saved; run the same command again to continue."
 NOT_ALLOWED = (errno.EACCES, errno.EPERM, errno.EROFS)
+TOO_LONG = (errno.ENAMETOOLONG, errno.ENOENT)  # Windows says the second; the names come from a shared folder
 EXPORTS_PER_MINUTE = 140  # measured 2026-10-24 end to end on 200 files, slow start included (8 at once peaks near 220)
 
 
@@ -96,7 +97,7 @@ class _Blocked(RunError):
 
 @dataclass
 class Options:
-    source: Path
+    source: Union[Path, str]  # a folder on this computer, or the link of a shared Google Drive folder
     dest: Path
     flat: bool = False
     formats: Dict[str, List[str]] = field(default_factory=dict)  # kind -> formats, main one first
@@ -108,6 +109,7 @@ class Options:
     links: bool = True  # leave a small .html link page where a Google file couldn't be saved
     fetch_placeholders: bool = False  # ask Google Drive for ordinary files that are only placeholders, too
     browser: Optional[str] = None  # "default", "chrome", …: download refused files through the user's signed-in browser
+    account: str = ""  # for a shared folder and `browser`: the Google account that can open the files
     # where that browser saves downloads; unset, it's found by itself for Chrome, Edge and Brave, named above or the
     # default. Otherwise it's the system's downloads folder.
     downloads: Optional[Path] = None
@@ -173,6 +175,12 @@ def check_paths(source: Path, dest: Path) -> Tuple[Path, Path]:
         raise RunError("The destination can't be inside the folder being copied. Choose a folder somewhere else.")
     if dst in src.parents:
         raise RunError("The destination can't contain the folder being copied. Choose a separate, empty folder.")
+    return src, check_dest(dest)
+
+
+def check_dest(dest: Path) -> Path:
+    """The destination, if a copy can go there: a new or empty folder, or one gdocout copied into before."""
+    dst = dest.expanduser().resolve()
     if os.path.exists(dst) and not os.path.isdir(dst):
         raise RunError(f"{dest} exists and isn't a folder.")
     check_drive(dst)
@@ -197,7 +205,16 @@ def check_paths(source: Path, dest: Path) -> Tuple[Path, Path]:
                 f"{dest} isn't empty. Choose an empty folder (gdocout creates it if it doesn't exist), "
                 "or a folder gdocout copied into before, to continue that run."
             )
-    return src, dst
+    return dst
+
+
+def look_online(http: fetch.Http, link: Tuple[str, str], **kw) -> shared.Found:
+    try:
+        return shared.look(http, link, **kw)
+    except shared.FolderError as err:
+        failed = RunError(str(err))
+        failed.code = EXIT_THROTTLED if err.throttled else EXIT_FAILED
+        raise failed from None
 
 
 def _apply_selection(entries, sel: Selection) -> None:
@@ -213,25 +230,33 @@ def _apply_selection(entries, sel: Selection) -> None:
             e.status, e.note = SKIPPED, why[0].upper() + why[1:] + "."
 
 
-def scan(source: Path, flat: bool = False, formats: Optional[Dict[str, List[str]]] = None,
-         selection: Optional[Selection] = None) -> Dict[str, object]:
-    src = source.expanduser().resolve()
-    if not src.is_dir():
-        raise RunError(f"{source} isn't a folder.")
-    _readable_dir(src, "source")
-    inv = inventory.walk(src)
+def scan(source: Union[Path, str], flat: bool = False, formats: Optional[Dict[str, List[str]]] = None,
+         selection: Optional[Selection] = None, http: Optional[fetch.Http] = None) -> Dict[str, object]:
+    link = _as_link(source)
+    if link:
+        src: object = google.folder_url(link[0])
+        found = look_online(http or fetch.Http(), link, say=lambda m: print(m, file=sys.stderr, flush=True))
+        inv, name = found.inventory, found.name
+    else:
+        name = ""
+        src = Path(source).expanduser().resolve()
+        if not src.is_dir():
+            raise RunError(f"{source} isn't a folder.")
+        _readable_dir(src, "source")
+        inv = inventory.walk(src)
     for e in inv.entries:
         inventory.count_as_here(e)
     what_is_there = census(inv.entries)
     inventory.allocate(inv.entries, inv.dirs, flat, formats or {})
     _apply_selection(inv.entries, selection or Selection())
     s = inventory.summary(inv.entries)
-    n = s["to_export"]
+    n = s["to_export"] + s["to_download"]
     extra = sum(1 for e in inv.entries if e.status == PENDING for _ in e.extra)
     minutes = (n + extra) / EXPORTS_PER_MINUTE
     s.update(
         version=__version__,
         source=str(src),
+        name=name,
         folders=len(inv.dirs),
         layout="one folder" if flat else "folder structure kept",
         selection=(selection or Selection()).as_text(),
@@ -250,8 +275,24 @@ def scan(source: Path, flat: bool = False, formats: Optional[Dict[str, List[str]
     return s
 
 
+def _as_link(source: Union[Path, str]) -> Optional[Tuple[str, str]]:
+    """The folder's ID and key if the source is a link, None if it's a folder on this computer."""
+    link = google.folder_link(source) if isinstance(source, str) else None
+    if not link and isinstance(source, str) and "://" in source:
+        raise RunError(f"{source} isn't a link to a Google Drive folder. For the link of a single file, use: gdocout link")
+    return link
+
+
+def check(source: Union[Path, str], dest: Path) -> Tuple[Union[Path, str], Path, Optional[Tuple[str, str]]]:
+    """(source, destination, the folder's ID and key if the source is a link)"""
+    link = _as_link(source)
+    if link:
+        return google.folder_url(link[0]), check_dest(dest), link
+    return (*check_paths(Path(source), dest), None)
+
+
 def copy_library(opts: Options) -> RunResult:
-    src, dst = check_paths(opts.source, opts.dest)
+    src, dst, link = check(opts.source, opts.dest)
     try:
         _ready(dst / REPORT_NAME)  # without the report no run can end well, so this is found out first
     except OSError as err:
@@ -274,7 +315,7 @@ def copy_library(opts: Options) -> RunResult:
         if not state.get("started"):
             state.set("started", time.strftime("%Y-%m-%d %H:%M:%S"))
         state.commit()  # looking through the folder can take a while, and until then nobody else could write to the record
-        return _Run(opts, src, dst, state).go()
+        return _Run(opts, src, dst, state, link).go()
     except sqlite3.Error as err:
         raise saving_failed(db, err) from None
     except OSError as err:
@@ -287,8 +328,9 @@ def copy_library(opts: Options) -> RunResult:
 
 
 class _Run:
-    def __init__(self, opts: Options, src: Path, dst: Path, state: State):
+    def __init__(self, opts: Options, src: Union[Path, str], dst: Path, state: State, link: Optional[Tuple[str, str]] = None):
         self.o, self.src, self.dst, self.state = opts, src, dst, state
+        self.link = link  # (ID, resource key) of a shared folder; `src` is then its address, not a path
         self.http = opts.http or fetch.Http()
         self.pacer = opts.pacer or Pacer(start=opts.start_workers, maximum=opts.max_workers)
         self.cancel = opts.cancel or threading.Event()
@@ -394,8 +436,24 @@ class _Run:
             raise saving_failed(path, err) from None
         _write_manifest(self.dst / STATE_DIR, list(entries.values()), summary)
 
+    def _look_online(self) -> inventory.Inventory:
+        folders = self.state.get_dict("folders")  # ID -> every path it had
+        known: Dict[str, List[str]] = {gid: list(rels) for gid, rels in folders.items()}
+        for e in self.state.load().values():
+            if e.gid:
+                known.setdefault(e.gid, []).append(e.rel)
+        found = look_online(self.http, self.link, say=self.o.say, cancelled=self.cancel.is_set, known=known)
+        if self.cancel.is_set():  # the list isn't complete, and what isn't on it would count as gone
+            stop = RunError("Stopped before gdocout knew what's in the folder. Start it again to continue.")
+            stop.code = EXIT_INTERRUPTED
+            raise stop
+        for gid, rel in found.folders.items():
+            folders[gid] = [*(r for r in folders.get(gid, ()) if r != rel), rel]
+        self.state.set("folders", folders)
+        return found.inventory
+
     def _inventory(self) -> Dict[str, Entry]:
-        inv = inventory.walk(self.src)
+        inv = self._look_online() if self.link else inventory.walk(self.src)
         old = self.state.load()
         new = {e.rel: e for e in inv.entries}
         gone = set(old) - set(new)
@@ -452,6 +510,9 @@ class _Run:
                 prev.status, prev.note = SOURCE_GONE, "It was in the folder during an earlier run, but isn't any more."
                 self._see_extras(prev)
                 merged[rel] = prev
+        if self.o.account:
+            for e in merged.values():
+                e.account = self.o.account
         self._fetch_placeholders(merged)
         self._note_older(merged.values())
         self._allocate(merged.values())
@@ -463,7 +524,8 @@ class _Run:
         s = inventory.summary(merged.values())
         extra = sum(1 for e in merged.values() for x in e.extra.values() if x.get("st") in (PENDING, FAILED))
         self.o.say(
-            f"{count(s['files'], 'file')}: {s['to_copy']} to copy ({_size(s['to_copy_bytes'])}), "
+            f"{count(s['files'], 'file')}: "
+            + (f"{count(s['to_download'], 'ordinary file')} to download, " if self.link else f"{s['to_copy']} to copy ({_size(s['to_copy_bytes'])}), ") +
             f"{count(s['to_export'], 'Google file')} to download" + (f" (+{count(extra, 'extra format')})" if extra else "") + ", "
             f"{sum(v for k, v in s['by_status'].items() if k in DONE)} done in an earlier run, "
             f"{s['by_status'].get(SKIPPED, 0)} left out by choice, "
@@ -764,7 +826,7 @@ class _Run:
         try:
             os.replace(part, path)
         except PermissionError:
-            if e.is_google or not (last and last.get("ro") or _read_only(self.src / e.rel)) or not _read_only(path):
+            if e.is_google or e.is_online or not (last and last.get("ro") or _read_only(self.src / e.rel)) or not _read_only(path):
                 raise
             mode = os.stat(path).st_mode
             os.chmod(path, mode | stat.S_IWRITE)
@@ -831,12 +893,12 @@ class _Run:
             try:
                 folder.mkdir(parents=True, exist_ok=True)
             except OSError as err:
-                if err.errno not in NOT_ALLOWED:
+                if err.errno not in NOT_ALLOWED and not (self.link and err.errno in TOO_LONG):
                     raise
                 self._say_once(_closed(folder, err.strerror))  # the rest goes on; what belongs in there fails by itself
 
     def _copy_stage(self, entries: Dict[str, Entry]) -> None:
-        todo = sorted((e for e in entries.values() if not e.is_google and e.status == PENDING), key=lambda e: e.rel)
+        todo = sorted((e for e in entries.values() if not e.is_google and not e.is_online and e.status == PENDING), key=lambda e: e.rel)
         if not todo:
             return
         total_bytes = sum(e.size for e in todo)
@@ -910,11 +972,11 @@ class _Run:
             _discard(part)
 
     def _export_stage(self, entries: Dict[str, Entry]) -> None:
-        main = sorted((e for e in entries.values() if e.is_google and e.status == PENDING), key=lambda e: e.rel)
+        main = sorted((e for e in entries.values() if (e.is_google or e.is_online) and e.status == PENDING), key=lambda e: e.rel)
         if self.o.limit is not None:
             main = main[: self.o.limit]
         if main:
-            self.o.say(f"Downloading {count(len(main), 'Google file')}, starting with {self.pacer.allowed} at once …")
+            self.o.say(f"Downloading {count(len(main), 'file' if self.link else 'Google file')}, starting with {self.pacer.allowed} at once …")
             self._download([(e, None) for e in main], "downloading")
         # Extra formats: only where the main download worked; a refusal applies to every format.
         extras: List[Tuple[Entry, str]] = []
@@ -979,7 +1041,7 @@ class _Run:
 
                 try:
                     _ready(dest)  # or a closed folder would look like a download that broke off
-                    out = fetch.export(self.http, target, dest, place)
+                    out = (fetch.export if e.is_google else fetch.download)(self.http, target, dest, place)
                 except _Blocked as err:
                     out = fetch.Outcome(OK, FAILED, note=str(err))
                 except OSError as err:
@@ -1029,7 +1091,7 @@ class _Run:
                     if fmt is None:
                         e.status, e.note, e.seconds = out.status, out.note, seconds
                         e.warnings = out.warnings
-                        e.out_size = out.out_size if out.status == CONVERTED else None
+                        e.out_size = out.out_size if out.status in DONE else None
                         self.counts[e.status] += 1
                     else:
                         x = e.extra[fmt]
@@ -1037,7 +1099,7 @@ class _Run:
                         if out.warnings:
                             x["w"] = out.warnings
                         self.extra_counts[out.status] += 1
-                    self._record(e, fmt, out.facts, placed if out.status == CONVERTED else None)
+                    self._record(e, fmt, out.facts, placed if out.status in DONE else None)
                     pending_save.append(e)
                 now = time.monotonic()
                 if pending_save and (now - last_save > 3 or len(pending_save) >= 50):
@@ -1144,6 +1206,9 @@ class _Run:
 
     def _browser_stage(self, entries: Dict[str, Entry]) -> None:
         refused = (NOT_SHARED, DOWNLOAD_OFF)
+        others = sum(1 for e in entries.values() if e.is_online and e.status in refused)
+        if others:
+            self.o.say(f"{count(others, 'ordinary file')} Google refused can't come through your browser: gdocout uses it for Google files only.")
         todo = sorted((e for e in entries.values() if e.is_google and e.gid and (
             e.status in refused or (e.status == CONVERTED and any(x.get("st") in refused for x in e.extra.values())
                                     and not self.o.selection.why_left_out(e)))),
@@ -1301,7 +1366,7 @@ class _Run:
         taken |= {inventory.norm(e.link_rel) for e in entries.values() if e.link_rel}
         taken |= {inventory.norm(x["o"]) for e in entries.values() for x in e.extra.values()}
         for e in sorted(entries.values(), key=lambda e: e.rel):
-            if not e.is_google:
+            if not e.is_google and not e.is_online:
                 continue
             if e.status in DONE and e.link_rel:
                 self._remove_page(e)
@@ -1314,16 +1379,16 @@ class _Run:
                 continue
             first = not e.link_rel
             if first:
-                kind = google.KINDS[e.kind]
+                label = _label(e)
                 parent = "" if self.o.flat else self.moved.get(e.parent, e.parent)
                 base = inventory.google_base(e)
-                n, name = 1, f"{base} ({kind.label} link).html"
+                n, name = 1, f"{base} ({label} link).html"
                 while True:
                     rel = f"{parent}/{name}" if parent else name
                     if inventory.norm(rel) not in taken and not os.path.exists(self.dst / rel):
                         break
                     n += 1
-                    name = f"{base} ({kind.label} link) ({n}).html"
+                    name = f"{base} ({label} link) ({n}).html"
                 taken.add(inventory.norm(rel))
                 e.link_rel = rel
             path = self.dst / e.link_rel
@@ -1481,18 +1546,21 @@ def _text_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _label(e: Entry) -> str:
+    return google.KINDS[e.kind].label if e.is_google else "Google Drive"
+
+
 def _link_page(e: Entry) -> str:
-    kind = google.KINDS[e.kind]
     url = google.open_url(e.gid, e.key)
     name = html.escape(inventory.google_base(e))
     why = html.escape(e.note or EXPLAIN.get(e.status, ""))
     return (
         "<!doctype html>\n<meta charset=\"utf-8\">\n"
-        f"<title>{name} ({html.escape(kind.label)})</title>\n"
+        f"<title>{name} ({html.escape(_label(e))})</title>\n"
         "<style>body{font:16px/1.5 -apple-system,'Segoe UI',Roboto,sans-serif;max-width:38em;margin:3em auto;padding:0 1em}"
         "small{color:#777}</style>\n"
         f"<h1>{name}</h1>\n"
-        f"<p>This {html.escape(kind.label)} file couldn't be saved here: <b>{html.escape(LABELS[e.status].lower())}</b>.</p>\n"
+        f"<p>This {html.escape(_label(e))} file couldn't be saved here: <b>{html.escape(LABELS[e.status].lower())}</b>.</p>\n"
         f"<p>{why}</p>\n"
         f"<p><a href=\"{html.escape(url)}\">Open it in Google</a> (needs the internet).</p>\n"
         f"<p><small>Left by gdocout {__version__} on {time.strftime('%Y-%m-%d')}, in place of the original "

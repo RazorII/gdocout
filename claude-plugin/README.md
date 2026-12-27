@@ -1,6 +1,6 @@
 # gdocout plugin for Claude
 
-Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files without signing in to Google, for files shared "anyone with the link". Give Claude one link, or point it at a whole Google Drive saved offline: it copies everything, converts every Google file it can, and tells you which ones it couldn't save and why (download turned off by the owner, not shared by link, deleted, or a type like Google Forms that has no download). A self-contained HTML report lists every file, with filters and a folder tree.
+Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files without signing in to Google, for files shared "anyone with the link". Give Claude one link, the link of a whole shared folder, or point it at a whole Google Drive saved offline: it copies everything, converts every Google file it can, and tells you which ones it couldn't save and why (download turned off by the owner, not shared by link, deleted, or a type like Google Forms that has no download). A self-contained HTML report lists every file, with filters and a folder tree.
 
 ## Requirements
 
@@ -17,6 +17,7 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
   - `docs.google.com`: Google's own download links for Docs, Sheets, Slides and Drawings, and, when Google refuses one, that file's view page once, to tell "download turned off" from "not shared".
   - `*.googleusercontent.com`: where Google serves those downloads from (it redirects there).
   - `www.google.com/maps`: the download link for Google My Maps.
+  - `drive.google.com` and `drive.usercontent.google.com`: for the link of a shared folder or an ordinary file, the list of what's in the folder and the files themselves.
   No telemetry, no analytics, no other servers ([privacy policy](https://github.com/RazorII/gdocout/blob/main/PRIVACY.md)).
 - **It never handles a Google password, token or cookie.** Files shared "anyone with the link" are fetched without signing in. For the rest, with the user's OK, gdocout opens Google's download link in the user's own web browser (`--browser`), which downloads it with the user's own sign-in; gdocout then moves the finished file from the browser's download folder into the copy.
 - **With `--browser`, it looks at a few more things.** To know which download is the right one, it reads the address the browser noted on new files in the downloads folder, and their names. If no browser is named, it asks the system which one is the default (`osascript` on a Mac, `xdg-settings` on Linux, a system call on Windows) and where the downloads folder is. With Chrome, Edge or Brave, named or as the default, it also reads two of that browser's settings files, `Local State` and `Preferences`, and uses only the profile's name and the download folder from them. It never opens the files that hold cookies, history or passwords.
@@ -27,6 +28,7 @@ Turns Google Docs, Sheets and Slides into Word, Excel and PowerPoint files witho
 ## Examples
 
 - "Save this Google Doc as a Word file: https://docs.google.com/document/d/…" Claude downloads it as .docx and checks it.
+- "Save everything in this shared Drive folder: https://drive.google.com/drive/folders/…" Claude asks where to put it, shows what's in it, and copies it with its folders.
 - "My friend's whole Google Drive is in this folder. Make a copy I can open without Google." Claude asks where to put it, looks through the folder, tries a sample to check the files really are shared by link, copies everything, then summarises what needs the owner's attention and opens the report.
 - "Copy only the Google Docs and the PDFs, and give me a PDF of each Doc too." Claude sets the choices, shows what that would include, then copies.
 - "I'd rather pick the options myself." Claude opens gdocout's own window in your browser, with every option and a Start button. It works without Claude too.
@@ -71,6 +73,6 @@ Claude Code asks before each new command it runs. So that a copy doesn't stop on
 }
 ```
 
-`gdocout scan` only reads the folder you name. `gdocout link` and `gdocout copy` write only into the destination you name, which Claude asks you for every time. Every other command stays on ask: Claude Code shows its permission prompt before Claude opens gdocout's window in your browser (`gdocout gui`).
+`gdocout scan` only reads the folder you name, or asks Google what's in it if you gave a link. `gdocout link` and `gdocout copy` write only into the destination you name, which Claude asks you for every time. Every other command stays on ask: Claude Code shows its permission prompt before Claude opens gdocout's window in your browser (`gdocout gui`).
 
 Source, issues and the full documentation: [github.com/RazorII/gdocout](https://github.com/RazorII/gdocout). MIT licensed.

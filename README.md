@@ -2,12 +2,13 @@
 
 [![release](https://img.shields.io/github/v/release/RazorII/gdocout?sort=semver)](https://github.com/RazorII/gdocout/releases/latest) [![license](https://img.shields.io/github/license/RazorII/gdocout)](LICENSE) [![test](https://github.com/RazorII/gdocout/actions/workflows/test.yml/badge.svg)](https://github.com/RazorII/gdocout/actions/workflows/test.yml) ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-black) [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-0A7CFF)](https://github.com/agentskills/agentskills)
 
-Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files **without giving anything your Google password**. Give it one link, or a whole Google Drive saved offline, and it saves every file in a format you can open on any computer, offline, for good. Then it tells you which files it couldn't save, and why.
+Turn Google Docs, Sheets and Slides into Word, Excel and PowerPoint files **without giving anything your Google password**. Give it one link, the link of a whole shared folder, or a whole Google Drive saved offline, and it saves every file in a format you can open on any computer, offline, for good. Then it tells you which files it couldn't save, and why.
 
-Files shared **"anyone with the link"** come straight from Google, many at a time. The rest can come **through your own web browser**, signed in to Google with the account that can open them (`--browser`): gdocout opens each one there, like you clicking Download, and moves the download into the copy. Anything neither route can fetch is reported, never guessed at.
+Files shared **"anyone with the link"** come straight from Google, many at a time. Docs, Sheets and Slides that aren't shared that way can come **through your own web browser**, signed in to Google with the account that can open them (`--browser`): gdocout opens each one there, like you clicking Download, and moves the download into the copy. Anything neither route can fetch is reported, never guessed at.
 
 ```
 gdocout copy ~/Google\ Drive/My\ Drive --dest ~/Drive-offline
+gdocout link "https://drive.google.com/drive/folders/…" --dest ~/Downloads
 ```
 
 ## What it does with a Drive folder
@@ -26,6 +27,25 @@ On a computer with Google Drive for desktop, a Google Doc isn't really on the di
 
 Then it writes **`gdocout-report.html`** into the copy: one self-contained page (no internet needed, works on a phone) listing every file, with a folder tree, filters by status, type and extension, search, a CSV download of what you're looking at, and a button that copies the Google links of the files that need their owner's attention.
 
+## What it does with a shared folder's link
+
+If somebody sent you the link of a Google Drive folder that's shared "anyone with the link", gdocout copies it without Google Drive on your computer, a sign-in or a Google API key:
+
+```
+gdocout link "FOLDER_LINK" --dest ~/Downloads       # into a folder of its own, named after the shared one
+gdocout copy "FOLDER_LINK" --dest ~/Club-papers     # the same, with every option below
+```
+
+It looks into every folder inside, converts the Google files, downloads all others as they are, keeps the folder structure and writes the same report. Run the same command again and it continues, or fetches what was added since. Some things are different from a folder on your computer:
+
+- **Nothing is left out silently.** Google has no documented way to list a folder without a sign-in. gdocout reads the page Google makes for showing a folder inside a website. If that page changes so that gdocout can't read all of it, the copy stops with an error.
+- **Later edits don't show.** That page has no exact dates, so a second run finds new files, not edited ones. For the newest versions of everything, copy into a new folder. If somebody replaces a file with another of the same name, the new one is saved beside the earlier copy.
+- **`--browser` gets Google files only.** An ordinary file that Google refuses, because its owner turned off downloading, is listed with the reason.
+- **Ordinary files are checked against the size Google gives**, not against the original's SHA-256, which Google doesn't tell. The report has the SHA-256 of the file you received.
+- **Shortcuts in the folder** are listed, not followed.
+
+`gdocout link` also takes the link of a single ordinary file, such as a PDF or a photo.
+
 ## Install
 
 ```
@@ -40,9 +60,10 @@ There's also a [Claude plugin](claude-plugin/README.md) that runs all of this fo
 
 ```
 gdocout gui                              # a window in your browser with every option
-gdocout scan  FOLDER                     # what a copy would do; offline, writes nothing
+gdocout scan  FOLDER                     # what a copy would do; writes nothing
 gdocout copy  FOLDER --dest NEW_FOLDER   # copy and convert; run it again to continue
-gdocout link  URL [URL…] --dest FOLDER   # just these Google links
+                                         # FOLDER is on your computer, or the link of a shared Drive folder
+gdocout link  URL [URL…] --dest FOLDER   # just these Google links: files, or whole shared folders
 gdocout report NEW_FOLDER                # rebuild the HTML report
 ```
 
@@ -59,9 +80,9 @@ Options for `copy` (and `scan`, to preview them):
 | `--include PATTERN` / `--exclude PATTERN` | folders or names, e.g. `--include 'Work/'`, `--exclude 'Photos/'`, `--exclude '*.tmp'` |
 | `--files-from LIST` | only the paths in a text file, one per line (a folder takes everything in it) |
 | `--no-copy` / `--no-convert` | only Google files, or only ordinary files, this run |
-| `--limit N` | download only N Google files this run: a sample, to check they're really shared by link |
+| `--limit N` | download only N files from Google this run: a sample, to check they're really shared by link |
 | `--recheck` | after an owner changed sharing, ask Google again about the refused files |
-| `--browser [NAME]` | for files that aren't shared by link: download them through your browser (default, `chrome`, `safari`, `edge`, `firefox`, `brave`, `arc`), signed in to Google as the account Google Drive uses. Recommended for your own Drive |
+| `--browser [NAME]` | for Google files that aren't shared by link: download them through your browser (default, `chrome`, `safari`, `edge`, `firefox`, `brave`, `arc`), signed in to Google as the account Google Drive uses (for a shared folder's link, name it with `--account EMAIL` if the browser has several). Recommended for your own Drive |
 | `--downloads DIR` | where that browser saves downloads, if gdocout guesses wrong |
 | `--fetch-placeholders` | also ask Google Drive to download ordinary files that are only placeholders (Drive running and signed in) |
 | `--no-links` | don't leave link pages for files that couldn't be saved |
@@ -78,7 +99,7 @@ Files left out by a choice are listed in the report as "left out by your choice"
 - **The files really on the disk.** Google Drive for desktop's "stream files" mode keeps placeholders for files you haven't opened. Make the folders available offline in Google Drive first: right-click the folder › Offline access › Available offline, and wait for the green ticks, or switch Drive to "Mirror files" (Settings › Preferences › Folders from Drive). Only you can change that setting. `--fetch-placeholders` makes gdocout ask Drive for the stragglers itself. Google Docs, Sheets and Slides are only tiny shortcut files in Drive. A copy asks Drive for those by itself, then downloads the documents from Google.
 - **Permission to read the folder.** On macOS, the app you run gdocout from (Terminal, Claude…) needs access to Google Drive's folder, granted in System Settings › Privacy & Security › Files and Folders (or Full Disk Access). gdocout says so plainly when that's what's in the way.
 - **Room for the copy** and permission to write to the destination; `gdocout scan` tells you how much it will copy.
-- **Internet access to Google**: `docs.google.com`, `*.googleusercontent.com` (where the downloads come from) and `www.google.com` for My Maps.
+- **Internet access to Google**: `docs.google.com`, `*.googleusercontent.com` (where the downloads come from), `www.google.com` for My Maps, and `drive.google.com` and `drive.usercontent.google.com` for links to folders and ordinary files.
 
 gdocout never handles a Google password, API key or browser cookie.
 

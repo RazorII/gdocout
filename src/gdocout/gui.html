@@ -49,7 +49,7 @@ a{color:var(--acc)}details summary{cursor:pointer;color:var(--mut)}pre.cmd{white
 
   <div class="card">
     <h2><span class="step">1</span>The folder to copy</h2>
-    <div class="row"><input type="text" id="source" placeholder="Choose a folder, e.g. Google Drive › My Drive"><button id="pickSource">Choose…</button></div>
+    <div class="row"><input type="text" id="source" placeholder="Choose a folder, or paste the link of a shared Google Drive folder"><button id="pickSource">Choose…</button></div>
     <div class="hint" id="sourceHint">“Choose…” opens your computer's own folder window. <button class="linkbtn" id="browseSource">Or browse here</button></div>
     <div id="scanBox" class="small mut" style="margin-top:8px">Choose a folder and gdocout will look through it first. Looking writes nothing.</div>
     <div id="scanFacts" class="facts hidden"></div>
@@ -215,9 +215,9 @@ async function scan(first){
   try {
     const f = form(); if (first){ f.google = {}; f.files_mode = "all"; f.include = ""; f.exclude = ""; }
     const s = await api("/api/scan", f);
-    if (first){ census = s.census; drawKinds(); drawTypes(); if (!$("destName").value) $("destName").value = s.source.split(/[\\/]/).filter(Boolean).pop() + " (offline copy)"; }
+    if (first){ census = s.census; drawKinds(); drawTypes(); if (!$("destName").value) $("destName").value = (s.name || s.source.split(/[\\/]/).filter(Boolean).pop()) + " (offline copy)"; }
     box.textContent = num(s.files, "file") + " in " + num(s.folders, "folder") + ". " + s.estimate_note;
-    const facts = [[s.to_copy === 1 ? "File to copy" : "Files to copy", s.to_copy, size(s.to_copy_bytes)], [s.to_export === 1 ? "Google file to download" : "Google files to download", s.to_export, s.extra_downloads ? "+" + num(s.extra_downloads, "extra format") : ""],
+    const facts = [s.to_download ? [s.to_download === 1 ? "File to download" : "Files to download", s.to_download, ""] : [s.to_copy === 1 ? "File to copy" : "Files to copy", s.to_copy, size(s.to_copy_bytes)], [s.to_export === 1 ? "Google file to download" : "Google files to download", s.to_export, s.extra_downloads ? "+" + num(s.extra_downloads, "extra format") : ""],
       ["Left out by your choices", (s.by_status.skipped||0), ""], ["Set aside", Object.entries(s.attention).reduce((a,[,v]) => a + v.count, 0), "see below"]];
     const fx = $("scanFacts"); fx.textContent = ""; for (const [l, n, sub] of facts) fx.append(el("div",{class:"fact"}, el("b",null,String(n)), l, sub ? el("div",{class:"mut small"}, sub) : null));
     fx.classList.remove("hidden");
