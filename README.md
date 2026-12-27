@@ -58,10 +58,10 @@ If a file of the same name is there already, the new one is saved as `NAME (2)`.
 ## Install
 
 ```
-uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.6/gdocout-0.1.6-py3-none-any.whl
+uv tool install https://github.com/RazorII/gdocout/releases/download/v0.1.7/gdocout-0.1.7-py3-none-any.whl
 ```
 
-(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.6 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.6), which can't change once it's published; the release page gives its SHA-256. To check that a wheel you downloaded is the one GitHub Actions built from the release's tag, run `gh attestation verify <wheel> --repo RazorII/gdocout`. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
+(or `pipx install …`, or `python3 -m pip install --user …`, with the same address). The wheel is attached to the [v0.1.7 release](https://github.com/RazorII/gdocout/releases/tag/v0.1.7), which can't change once it's published; the release page gives its SHA-256. To check that a wheel you downloaded is the one GitHub Actions built from the release's tag, run `gh attestation verify <wheel> --repo RazorII/gdocout`. Python 3.9 or newer, no other dependencies. macOS, Windows and Linux.
 
 There's also a [Claude plugin](claude-plugin/README.md) that runs all of this for you. Install gdocout first: the plugin doesn't install it, and if it's missing, Claude points you back here.
 
