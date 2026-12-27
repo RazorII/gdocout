@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import threading
+from pathlib import Path
 
 import pytest
 from conftest import folder_page, item
@@ -245,9 +246,11 @@ def test_names_gdocout_needs_itself_are_not_given_away(folder, http, tmp_path):
 
 
 def test_folders_too_deep_for_this_computer_fail_by_name(folder, http, tmp_path):
-    for i in range(8):
+    longest = os.pathconf(tmp_path, "PC_PATH_MAX") if hasattr(os, "pathconf") else 32_767  # Windows, with long paths turned on
+    levels = longest // 190 + 2
+    for i in range(levels):
         folder.folders[f"deep{i}aaaaaaa"] = ("d", [item("folder", f"deep{i + 1}aaaaaaa", "x" * 190), item("image/jpeg", "photo1aaaaaa", "a.jpg")])
-    folder.folders["deep8aaaaaaa"] = ("d", [])
+    folder.folders[f"deep{levels}aaaaaaa"] = ("d", [])
     folder.folders[ROOT] = ("Deep", [item("folder", "deep0aaaaaaa", "Top"), item("document", "okdoc1aaaaaa", "Minutes")])
     said = []
     res = run.copy_library(options(http, tmp_path / "Copy", say=said.append))
@@ -494,7 +497,7 @@ def test_link_takes_folders_files_and_docs_together(link):
 
 def test_link_keeps_the_file_that_is_there(link):
     url = "https://drive.google.com/file/d/photo1aaaaaa/view"
-    assert [link(url)[0]["file"].rsplit("/", 1)[-1] for _ in range(2)] == ["Harbour.JPG", "Harbour (2).JPG"]
+    assert [Path(link(url)[0]["file"]).name for _ in range(2)] == ["Harbour.JPG", "Harbour (2).JPG"]
 
 
 def test_a_link_that_only_has_an_id_still_finds_a_doc(link):
