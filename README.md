@@ -53,7 +53,7 @@ gdocout scan "FOLDER_LINK" --list > links.txt              # the link and path o
 gdocout link --links-from links.txt --dest ~/Downloads     # the links in a text file, one per line ("-": from a pipe)
 ```
 
-If a file of the same name is there already, the new one is saved as `NAME (2)`. `--if-exists skip` leaves the old one and doesn't download; for an ordinary file the answer says when size or date show that it isn't the same one. `--if-exists replace` replaces it, except after a link in the same command that failed: the old file may be that one's last copy, so the new one is saved beside it. Two different files of one name in the same command both stay, whatever you choose. A file that comes through your browser is downloaded first and goes by the name the browser gave it.
+If a file of the same name is there already, the new one is saved as `NAME (2)`. `--if-exists skip` leaves the old one and doesn't download; for an ordinary file the answer says when size or date show that it isn't the same one. `--if-exists replace` replaces it, unless another link in the same command failed: the old file may be that one's last copy, so the new one is saved beside it. Two different files of one name in the same command both stay, whatever you choose. A file that comes through your browser is downloaded first and goes by the name the browser gave it.
 
 ## Install
 

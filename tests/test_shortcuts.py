@@ -174,8 +174,18 @@ def test_trouble_with_a_folder_copied_before_ends_the_run(club, http, tmp_path, 
     monkeypatch.setattr(shared, "WAITS", (0,))
     run.copy_library(options(http, tmp_path / "Copy"))
     trouble_with(club, "partners1aaa")
-    with pytest.raises(run.RunError, match="behind the shortcut Partners"):
+    with pytest.raises(run.RunError, match="answered 500. It's the folder behind the shortcut Partners"):
         run.copy_library(options(http, tmp_path / "Copy"))
+
+
+def test_and_is_waited_for_even_after_other_trouble(club, http, tmp_path, monkeypatch):
+    monkeypatch.setattr(shared, "WAITS", (0, 0, 0))
+    run.copy_library(options(http, tmp_path / "Copy"))
+    club.folders[ROOT][1].append(item("shortcut", "short9aaaaaa", "Broken"))
+    trouble_with(club, "short9aaaaaa")
+    left, real = [1, 1, 1], club.drive
+    club.drive = lambda page, gid: (500, "text/html", b"") if gid == "partners1aaa" and left and left.pop() else real(page, gid)
+    assert run.copy_library(options(http, tmp_path / "Copy")).summary["counts"] == {"converted": 4, "copied": 3, "link": 3, "failed": 1}
 
 
 def test_with_a_lot_of_trouble_they_are_not_all_waited_for(club, http, monkeypatch):

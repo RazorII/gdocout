@@ -325,12 +325,12 @@ def look(http: fetch.Http, link: Tuple[str, str], say: Callable[[str], None] = l
             not_twice(gid, folder)
             continue
         try:
-            why, title, items = _page(http, gid, key, wait, tries() if linked else None)
+            why, title, items = _page(http, gid, key, wait, tries() if linked and gid not in known else None)
         except FolderError as err:
             if not linked:
                 raise
             if gid in known:
-                raise FolderError(f"{err} It's the folder behind the shortcut {folder}.", err.throttled, err.offline) from None
+                raise FolderError(f"{str(err).rstrip('.')}. It's the folder behind the shortcut {folder}.", err.throttled, err.offline) from None
             inv.entries.append(failed(folder, err))
             continue
         if linked and why:

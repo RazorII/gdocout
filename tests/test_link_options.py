@@ -2,6 +2,8 @@
 
 import io
 import json
+import os
+import random
 
 import pytest
 from conftest import item
@@ -100,21 +102,99 @@ def test_also_when_the_second_one_is_new(link, fake_google):
         assert link.there() == {"Plan.pdf": b"%PDF-1.7 one", "Plan (2).pdf": b"%PDF-1.7 number two"}
     fake_google.files["pdf2aaaaaaaa"] = ("Plan.pdf", b"%PDF-1.7 number two, edited")
     got = link(FILE.format("pdf1aaaaaaaa"), FILE.format("pdf2aaaaaaaa"), "--if-exists", "replace", code=1)
-    assert "saved beside Plan.pdf, which may be the copy of a link above that failed" == got[1]["note"]
-    assert link.there() == {"Plan.pdf": b"%PDF-1.7 one", "Plan (2).pdf": b"%PDF-1.7 number two, edited"}
+    assert got[1]["note"] == "saved beside Plan.pdf, which may be the last copy of a link here that failed"
+    assert link.there() == {"Plan.pdf": b"%PDF-1.7 one", "Plan (2).pdf": b"%PDF-1.7 number two", "Plan (3).pdf": b"%PDF-1.7 number two, edited"}
 
 
 @pytest.mark.parametrize("first, beside", [
     (DOC.format("private1aaaa"), True), (FILE.format("private1aaaa"), True), ("https://docs.google.com/spreadsheets/d/private1aaaa/edit", False),
     ("https://docs.google.com/forms/d/okform1aaaaa/edit", False), ("https://example.com/", False)])
 def test_google_files_after_a_link_that_failed(link, first, beside):
-    """Only a link that can have led to a Word file of that name counts."""
+    """Only a link that can have led to a Word file counts."""
     link(DOC.format("okdoc1aaaaaa"))
     [name] = link.there()
     (link.dest / name).write_bytes(b"older")
-    for _ in range(2):  # and it doesn't grow with every run
-        link(first, DOC.format("okdoc1aaaaaa"), "--if-exists", "replace", code=1)
-        assert len(link.there()) == (2 if beside else 1) and (link.there()[name] == b"older") == beside
+    for urls in ([first, DOC.format("okdoc1aaaaaa")], [DOC.format("okdoc1aaaaaa"), first]):
+        (link.dest / name).write_bytes(b"older")
+        link(*urls, "--if-exists", "replace", code=1)
+        assert (link.there()[name] == b"older") == beside
+    assert len(link.there()) == (3 if beside else 1)
+
+
+def test_a_link_that_fails_counts_with_all_its_formats(link, fake_google, monkeypatch):
+    """A refusal is only asked for once, so the PDF is never tried."""
+    asked = []
+
+    def export(http, entry, dest, **kw):
+        asked.append(entry.gid)
+        if entry.gid == "private1aaaa":
+            return cli.fetch.Outcome("ok", "not_shared", note="no")
+        dest.write_bytes(b"new")
+        return cli.fetch.Outcome("ok", "converted", filename="Plan." + entry.fmt)
+    monkeypatch.setattr(cli.fetch, "export", export)
+    for name in ("Plan.docx", "Plan.pdf"):
+        (link.dest / name).write_bytes(b"the last copy")
+    link(DOC.format("private1aaaa"), DOC.format("okdoc1aaaaaa"), "--format", "docx,pdf", "--if-exists", "replace", code=1)
+    assert asked.count("private1aaaa") == 1 and link.there()["Plan.docx"] == link.there()["Plan.pdf"] == b"the last copy" and len(link.there()) == 4
+
+
+def test_a_failed_format_does_not_hold_up_the_others_of_its_own_link(link, monkeypatch):
+    def export(http, entry, dest, **kw):
+        if entry.fmt == "pdf":
+            return cli.fetch.Outcome("ok", "failed", note="no")
+        dest.write_bytes(b"new")
+        return cli.fetch.Outcome("ok", "converted", filename="Plan." + entry.fmt)
+    monkeypatch.setattr(cli.fetch, "export", export)
+    (link.dest / "Plan.docx").write_bytes(b"older")
+    link(DOC.format("okdoc1aaaaaa"), "--format", "docx,pdf", "--if-exists", "replace", code=1)
+    assert link.there() == {"Plan.docx": b"new"}
+
+
+def test_new_files_take_the_numbers_that_are_free(link, fake_google):
+    fake_google.files["pdf2aaaaaaaa"] = ("Plan.pdf", b"%PDF-1.7 number two")
+    (link.dest / "Plan.pdf").write_bytes(b"older")
+    got = link(FILE.format("pdf1aaaaaaaa"), FILE.format("pdf2aaaaaaaa"), "--if-exists", "replace")
+    assert link.there() == {"Plan.pdf": b"%PDF-1.7 one", "Plan (2).pdf": b"%PDF-1.7 number two"}
+    assert [r["file"] for r in got] == [str(link.dest / "Plan.pdf"), str(link.dest / "Plan (2).pdf")]
+
+
+def test_when_the_old_file_cannot_be_replaced_the_new_one_stays_beside_it(link, monkeypatch):
+    def refuse(a, b):
+        raise PermissionError(13, "Permission denied")
+    (link.dest / "Plan.pdf").write_bytes(b"open in another program")
+    monkeypatch.setattr(cli.os, "replace", lambda a, b: refuse(a, b) if str(b).endswith("Plan.pdf") else os.rename(a, b))
+    [r] = link(FILE.format("pdf1aaaaaaaa"), "--if-exists", "replace")
+    assert r["file"].endswith("Plan (2).pdf") and "couldn't replace Plan.pdf (Permission denied); saved beside it" == r["note"]
+    assert link.there() == {"Plan.pdf": b"open in another program", "Plan (2).pdf": b"%PDF-1.7 one"}
+
+
+def test_a_comparison_is_never_remembered(link, fake_google):
+    """Two files of one size and date take turns under one name, all in one process."""
+    fake_google.files["pdf2aaaaaaaa"] = ("Plan.pdf", b"%PDF-1.7 two")
+    for gid in ("pdf1aaaaaaaa", "pdf1aaaaaaaa", "pdf2aaaaaaaa"):
+        link(FILE.format(gid), "--if-exists", "replace")
+        assert link.there() == {"Plan.pdf": fake_google.files[gid][1]}
+    fake_google.files["pdf2aaaaaaaa"] = (403, "text/html", b"")
+    link(FILE.format("pdf1aaaaaaaa"), FILE.format("pdf2aaaaaaaa"), "--if-exists", "replace", code=1)
+    assert link.there() == {"Plan.pdf": b"%PDF-1.7 two", "Plan (2).pdf": b"%PDF-1.7 one"}
+
+
+@pytest.mark.parametrize("seed", range(int(os.environ.get("GDOCOUT_HISTORIES", "8"))))
+def test_replace_never_costs_a_last_copy(link, fake_google, seed):
+    """Two to five links to files of one name, in any order; some fail, some files change."""
+    luck, last = random.Random(seed), {}
+    gids = [f"plan{i}aaaaaaa" for i in range(5)]
+    for turn in range(8):
+        now, before = luck.sample(gids, luck.randrange(2, 6)), set(link.there().values())
+        for gid in now:
+            fake_google.files[gid] = (403, "text/html", b"") if luck.random() < 0.35 else ("Plan.pdf", f"{gid} version {turn // luck.randrange(1, 4)}".encode())
+        got = link(*map(FILE.format, now), "--if-exists", "replace", code=int(any(len(fake_google.files[g]) == 3 for g in now)))
+        for gid, r in zip(now, got):
+            if r["status"] == "copied":
+                last[gid] = fake_google.files[gid][1]
+                assert (link.dest / r["file"]).read_bytes() == last[gid], (turn, r)
+        kept = set(link.there().values())  # a link that isn't in the command can lose its copy to one of the same name
+        assert all(last[gid] in kept for gid in now if last.get(gid) in before | {fake_google.files[gid][1]}), (turn, last, kept)
 
 
 def test_skip_tells_a_file_from_another_of_its_name(link, fake_google):

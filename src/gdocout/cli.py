@@ -366,7 +366,9 @@ class _Taker:
         self.dest, self.name, self.if_exists = dest, shared.clean(name) if name else "", if_exists
         self.used: Set[str] = set()  # the paths of this run's files
         self.sure: Set[str] = set()  # of those, the ones that certainly hold them
-        self.failed: List[str] = []  # the format of each file that couldn't be had, "" where that isn't known
+        self.link = 0  # which one of the command it is
+        self.new: List[Tuple[Path, str, str, int]] = []  # with "replace": what waits beside an older file, and its link
+        self.lost: List[Tuple[int, Optional[Set[str]]]] = []  # links that failed, and the formats they had led to; None: any
         self.note = ""  # what there is to say about the last answer
         self.left = dest  # the file wants() left alone
 
@@ -376,9 +378,35 @@ class _Taker:
         like = (st.st_size, st.st_mtime) if st else None
         if not self.wants(name, fmt, like):
             return None
-        path, _ = self._find(name, fmt, like, came)
+        path, same = self._find(name, fmt, like, came)
+        if self.if_exists == "replace" and not same:
+            path = _free_name(self.dest, self.name or name, fmt)
+            self.new.append((path, name, fmt, self.link))
         self._claim(path, True)
         return path
+
+    def replace(self, results: List[Dict[str, object]]) -> None:
+        """With "replace": put the new files in the place of the older ones. That waits until all links are done, because
+        nothing tells whose copy an older file is: it may be the last one of a link that failed this time."""
+        for new, name, fmt, link in self.new:
+            there, _ = self._there(name, fmt)
+            old = next((p for p in there if inventory.norm(str(p)) not in self.sure), None)
+            to, note = old, ""
+            if not old:  # the first number that's free by now
+                to = _free_name(self.dest, self.name or name, fmt, lambda p: p != new and os.path.lexists(p))
+            elif any(other != link and (formats is None or fmt.lower() in formats) for other, formats in self.lost):
+                to, note = new, f"saved beside {old.name}, which may be the last copy of a link here that failed"
+            if to != new:
+                try:
+                    os.replace(new, to)
+                    self._claim(to, True)
+                except OSError as err:
+                    to, note = new, f"couldn't replace {to.name} ({err.strerror or err}); saved beside it"
+            for r in results:
+                if r.get("file") == str(new):
+                    r["file"] = str(to)
+                    if note:
+                        r["note"] = f"{r['note']}; {note}" if r.get("note") else note
 
     def wants(self, name: str, fmt: str, like: _Like = None) -> bool:
         self.note = ""
@@ -401,22 +429,21 @@ class _Taker:
 
     def _find(self, name: str, fmt: str, like: _Like, came: Optional[Path] = None) -> Tuple[Path, bool]:
         """(its path, whether its own copy is there already)"""
-        name = self.name or name
         if self.if_exists == "rename":
-            return _free_name(self.dest, name, fmt), False
-        there: List[Path] = []
-        free = _free_name(self.dest, name, fmt, lambda p: os.path.lexists(p) and (os.path.isdir(p) or not there.append(p)))
+            return _free_name(self.dest, self.name or name, fmt), False
+        there, free = self._there(name, fmt)
+        filecmp.clear_cache()  # it goes by path, size and date, and another file can have come to have all three
         own = next((p for p in there if inventory.norm(str(p)) not in self.sure and _is_like(p, like)
                     and (not came or filecmp.cmp(p, came, shallow=False))), None)
         if own:
             return own, True
-        there = [p for p in there if inventory.norm(str(p)) not in self.used]
-        if self.if_exists == "replace" and there:  # the first of them may be the copies of files that couldn't be had this time
-            lost = sum(1 for f in self.failed if not f or f == fmt.lower())
-            if lost:
-                self.note = f"saved beside {there[0].name}, which may be the copy of a link above that failed"
-            there = there[lost:]
-        return (there[0] if there else free), False
+        return next((p for p in there if inventory.norm(str(p)) not in self.used), free), False
+
+    def _there(self, name: str, fmt: str) -> Tuple[List[Path], Path]:
+        """The files that have this name, with or without a number, and the first one that's free."""
+        there: List[Path] = []
+        free = _free_name(self.dest, self.name or name, fmt, lambda p: os.path.lexists(p) and (os.path.isdir(p) or not there.append(p)))
+        return there, free
 
 
 def _is_like(path: Path, like: _Like) -> bool:
@@ -454,7 +481,7 @@ def _link(args) -> int:
     results, code = [], 0
     slowed: List[bool] = []  # not empty once Google has slowed one download down for good; the rest needn't wait again
     ids = {parsed[1] for parsed in map(google.parse_link, args.urls) if parsed}
-    for url in args.urls:
+    for args.take.link, url in enumerate(args.urls):
         if google.folder_link(url):
             res = _one_folder(http, url, dest, formats, args) if not slowed else {
                 "url": url, "status": FAILED, "note": SLOWED, "code": run.EXIT_THROTTLED}
@@ -462,6 +489,7 @@ def _link(args) -> int:
             ended = res.pop("code")
             code = max(code, ended)
             if ended == run.EXIT_INTERRUPTED:
+                args.take.lost.append((-1, None))  # the links after it
                 break
             if ended == run.EXIT_THROTTLED:
                 slowed.append(True)
@@ -472,7 +500,8 @@ def _link(args) -> int:
                 code = max(code, 1)
                 parsed = google.parse_link(url)
                 if parsed and res["status"] != NO_FORMAT:
-                    args.take.failed.append(str(res.get("format", "")) if parsed[0] else "")
+                    args.take.lost.append((args.take.link, set(inventory.wanted_formats(google.KINDS[parsed[0]], formats)) if parsed[0] else None))
+    args.take.replace(results)
     if args.json:
         print(json.dumps({"results": results}, indent=2, ensure_ascii=False))
     else:
@@ -530,7 +559,7 @@ def _one_link(http: fetch.Http, url: str, dest: Path, formats: Dict[str, List[st
                 slowed.append(True)
             if out.status == CONVERTED:
                 out_list.append({"url": url, "status": CONVERTED, "kind": kind.label, "format": fmt, "file": str(final),
-                                 "facts": out.facts, "warnings": out.warnings, **({"note": take.note} if take.note else {})})
+                                 "facts": out.facts, "warnings": out.warnings})
                 continue
             if args is not None and getattr(args, "browser", None) and out.status in ("not_shared", "download_off"):
                 got = _link_via_browser(kind, gid, key, fmt, dest, args, ids)
@@ -572,7 +601,7 @@ def _ordinary_file(http: fetch.Http, url: str, gid: str, key: str, dest: Path, s
                 _remove(tmp)
                 return _there(url, take)
             tmp.replace(final)
-            return {"url": url, "status": COPIED, "file": str(final), **({"note": take.note} if take.note else {})}
+            return {"url": url, "status": COPIED, "file": str(final)}
     except OSError as err:
         out = fetch.Outcome(OK, FAILED, note=f"couldn't save it ({err.strerror or err})")
         _remove(tmp)
@@ -663,7 +692,7 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=
         else:
             _remove(got)
         return {k: v for k, v in _there(url, take).items() if k != "url"}
-    final, beside = take(got.name, fmt), take.note
+    final = take(got.name, fmt)
     part = final.with_name(final.name + fetch.PARTIAL)
     try:
         shutil.copyfile(got, part)
@@ -678,9 +707,7 @@ def _link_via_browser(kind, gid: str, key: str, fmt: str, dest: Path, args, ids=
     _remove(got)  # if that fails, it stays in the downloads folder too, which does no harm
     out: Dict[str, object] = {"status": CONVERTED, "file": str(final), "facts": check.facts, "warnings": check.warnings, "via": "browser"}
     if d.guessed:
-        out["note"] = f"took the first new file that arrived in {folder}: {got.name}" + (f"; {beside}" if beside else "")
-    elif beside:
-        out["note"] = beside
+        out["note"] = f"took the first new file that arrived in {folder}: {got.name}"
     return out
 
 
